@@ -31,11 +31,21 @@ create table if not exists public.found_deals (
   created_at timestamptz not null default now()
 );
 
--- RLS Politikaları
+-- Yetkiler ve RLS Politikaları
+grant usage on schema public to anon, authenticated;
+grant all on table public.profiles to anon, authenticated;
+grant all on table public.trackers to anon, authenticated;
+grant all on table public.found_deals to anon, authenticated;
+
 alter table public.profiles enable row level security;
 alter table public.trackers enable row level security;
 alter table public.found_deals enable row level security;
 
-create policy "Allow all on profiles" on public.profiles for all using (true) with check (true);
-create policy "Allow all on trackers" on public.trackers for all using (true) with check (true);
-create policy "Allow all on found_deals" on public.found_deals for all using (true) with check (true);
+drop policy if exists "Allow all on profiles" on public.profiles;
+create policy "Allow all on profiles" on public.profiles for all to anon, authenticated using (true) with check (true);
+
+drop policy if exists "Allow all on trackers" on public.trackers;
+create policy "Allow all on trackers" on public.trackers for all to anon, authenticated using (true) with check (true);
+
+drop policy if exists "Allow all on found_deals" on public.found_deals;
+create policy "Allow all on found_deals" on public.found_deals for all to anon, authenticated using (true) with check (true);

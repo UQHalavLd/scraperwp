@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated } from "@/lib/auth";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -95,6 +96,7 @@ export async function POST(request: NextRequest) {
     const { data, error } = await supabase
       .from("trackers")
       .insert({
+        id: randomUUID(),
         keyword,
         sources,
         max_price: maxPrice,

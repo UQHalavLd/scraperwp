@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated } from "@/lib/auth";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -59,7 +60,7 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient();
     const { data, error } = await supabase
       .from("profiles")
-      .insert({ whatsapp_phone: cleanedPhone })
+      .insert({ id: randomUUID(), whatsapp_phone: cleanedPhone })
       .select()
       .single();
 
