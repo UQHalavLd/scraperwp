@@ -11,6 +11,7 @@ from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 from supabase import create_client
 from google import genai
+from google.genai import types
 from playwright.sync_api import sync_playwright
 
 SUPABASE_URL = os.environ["SUPABASE_URL"]
@@ -20,6 +21,7 @@ GREEN_ID = os.environ["GREEN_ID"]
 GREEN_TOKEN = os.environ["GREEN_TOKEN"]
 
 MAX_NOTIFICATIONS_PER_TRACKER = 2  # Aynı kural için tek seferde en fazla 2 bildirim (spam önleme)
+MIN_SELLER_REPUTATION_SCORE = 80
 
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
@@ -92,7 +94,7 @@ def scrape_akakce(page, keyword: str):
             if title_el and price_el and link_el:
                 title = title_el.inner_text().strip()
                 price = parse_tr_price(price_el.inner_text())
-                seller = seller_el.inner_text().strip() if seller_el else "Akakçe Satıcısı"
+                seller = seller_el.inner_text().strip() if seller_el else ""
                 full_url = normalize_url("https://www.akakce.com", link_el.get_attribute("href"))
                 if title and price > 0 and full_url:
                     results.append({
@@ -354,40 +356,106 @@ def scrape_n11(page, keyword: str):
 
 
 def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
-    seller_info = item.get("seller") or item.get("source") or "Bilinmiyor"
+    seller_info = item.get("seller") or "İlan sonucunda belirtilmemiş"
     prompt = f"""
     Kullanıcı şu ürünü arıyor: "{keyword}" (Maksimum bütçe: {max_price if max_price else 'Belirtilmedi'} TL).
     Bulunan ilan:
     - Başlık: {item['title']}
     - Fiyat: {item['price']} TL
     - Kaynak: {item['source']}
-    - Satıcı / Mağaza Bilgisi: {seller_info}
+    - İlan satıcısı: {seller_info}
+    - İlan bağlantısı: {item['url']}
 
     Görevin:
-    1. Ürün Uygunluğu: Kullanıcı ana ürün arıyorsa ama bulunan ilan kılıf, ekran koruyucu, şarj kablosu, boş kutu, aksesuar veya yedek parça ise REDDET (is_valid: false).
-    2. Bütçe: Maksimum bütçe belirtilmişse ve fiyat (0 hariç) bütçenin üzerindeyse REDDET (is_valid: false).
-    3. Satıcı Güvenilirliği: Satıcıyı analiz et (Amazon, Hepsiburada, Trendyol, MediaMarkt, Teknosa, Vatan, yetkili satıcı veya çoklu güvenilir mağaza ise güvenilir say; şüpheli veya alakasız görünüyorsa is_trusted_seller: false ve is_valid: false yap).
-    4. İndirim / Fiyat Analizi: Fiyatın güncel piyasa koşullarına göre gerçek bir fırsat olup olmadığını ve yakın zamanda indirim/kampanya beklenip beklenmediğini kısaca değerlendir.
-
-    Sadece şu JSON formatında yanıt ver:
+    Web araması yaparak ilanı, ürünün ana ürün olup olmadığını ve SATIŞI GERÇEKLEŞTİREN mağazayı incele. Pazaryerini (Akakçe, Trendyol vb.) satıcı sanma; ilanda satıcı yoksa ürün sayfasından bulmaya çalış. Satıcı kesin belirlenemiyor veya güvenilirliği için yeterli bağımsız kanıt bulunamıyorsa puanı 0 ver ve is_trusted_seller=false yap.
+    Satıcı itibarını gerçek mağaza kimliği, bağımsız müşteri şikayetleri/yorumları, bilinen dolandırıcılık uyarıları, mağazanın geçmişi ve resmi/kurumsal bilgilerine göre 0-100 puanla. 0-39 ciddi risk/kimlik belirsizliği, 40-59 belirgin ve çözülmemiş şikayetler, 60-79 karışık veya sınırlı kanıt, 80-89 olumlu geçmiş ve ciddi çözülmemiş sorun bulunmaması, 90-100 güçlü ve birden fazla bağımsız kaynakla doğrulanmış güvenilirlik anlamına gelsin. Sadece ürünün fiyatına veya pazaryerinin adına bakarak yüksek puan verme. Kanıtlarda çelişki varsa puanı düşür.
+    reputation_summary alanında 2-4 Türkçe cümleyle olumlu/olumsuz bulguları, araştırma kapsamını ve güven düzeyini açıkla; doğrulanmayan iddia üretme.
+    Ürün aksesuar/yedek parça ise is_valid=false yap. Maksimum bütçe belirtilmiş ve ürün fiyatı bu sınırı aşıyorsa is_valid=false yap. Fiyatı, satıcıyı ve fırsat niteliğini kısa ama kanıta dayalı Türkçe değerlendir.
+    JSON dışında hiçbir şey döndürme:
     {{
-      "is_valid": true,
-      "is_trusted_seller": true,
-      "seller": "Satıcı veya mağaza adı",
-      "discount_outlook": "Yakın zamanda indirim beklenip beklenmediğine dair 1 cümlelik analiz",
-      "reason": "Kısa Türkçe fırsat özeti"
+      "is_valid": false,
+      "is_trusted_seller": false,
+      "seller": "İlanı satan mağazanın kesin adı",
+      "reputation_score": 0,
+      "reputation_summary": "İnternet araştırmasının 2-4 cümlelik kanıta dayalı özeti",
+      "discount_outlook": "Fiyat ve piyasa görünümünün kısa değerlendirmesi",
+      "reason": "Ürün uygunluğu ve fırsat hakkında kısa değerlendirme"
     }}
     """
     try:
         response = ai_client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=prompt,
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())]
+            ),
         )
-        clean_json = response.text.replace("```json", "").replace("```", "").strip()
-        return json.loads(clean_json)
+        response_text = response.text or ""
+        clean_json = response_text.replace("```json", "").replace("```", "").strip()
+        result = json.loads(clean_json)
+        if not isinstance(result, dict):
+            raise ValueError("Gemini yanıtı JSON nesnesi değil")
+        candidates = response.candidates or []
+        metadata = getattr(candidates[0], "grounding_metadata", None) if candidates else None
+        grounding_sources = []
+        seen_urls = set()
+        for chunk in getattr(metadata, "grounding_chunks", []) or []:
+            web_result = getattr(chunk, "web", None)
+            url = getattr(web_result, "uri", None)
+            if isinstance(url, str) and url.startswith("https://") and url not in seen_urls:
+                grounding_sources.append({
+                    "title": str(getattr(web_result, "title", None) or url),
+                    "url": url,
+                })
+                seen_urls.add(url)
+
+        score = result.get("reputation_score")
+        if not isinstance(score, (int, float)) or isinstance(score, bool):
+            score = 0
+        score = max(0, min(100, int(score)))
+        seller_result = result.get("seller")
+        researched_seller = (
+            seller_result.strip()
+            if isinstance(seller_result, str) and seller_result.strip()
+            else ""
+        )
+        observed_seller = item.get("seller")
+        observed_seller = observed_seller.strip() if isinstance(observed_seller, str) else ""
+        seller = observed_seller or researched_seller
+        seller_matches_listing = (
+            not observed_seller
+            or observed_seller.casefold() == researched_seller.casefold()
+        )
+        reputation_summary = result.get("reputation_summary")
+        if not isinstance(reputation_summary, str):
+            reputation_summary = ""
+        reputation_summary = reputation_summary.strip()
+        is_trusted = (
+            bool(seller)
+            and bool(researched_seller)
+            and seller_matches_listing
+            and bool(grounding_sources)
+            and bool(reputation_summary)
+            and score >= MIN_SELLER_REPUTATION_SCORE
+            and result.get("is_trusted_seller") is True
+        )
+        return {
+            **result,
+            "seller": seller,
+            "reputation_score": score,
+            "reputation_summary": reputation_summary,
+            "research_sources": grounding_sources,
+            "is_trusted_seller": is_trusted,
+            "is_valid": result.get("is_valid") is True and is_trusted,
+        }
     except Exception as e:
         print(f"Gemini doğrulama hatası: {e}")
-        return {"is_valid": False, "is_trusted_seller": False, "reason": "AI hatası"}
+        return {
+            "is_valid": False,
+            "is_trusted_seller": False,
+            "reputation_score": 0,
+            "reason": "AI veya web araştırması tamamlanamadı",
+        }
 
 
 def main():
@@ -500,11 +568,19 @@ def main():
                     continue
 
                 ai_check = verify_with_gemini(kw, max_price, item)
-                if ai_check.get("is_valid") and ai_check.get("is_trusted_seller", True):
-                    seller_name = ai_check.get("seller") or item.get("seller") or item["source"]
+                if (
+                    ai_check.get("is_valid")
+                    and ai_check.get("is_trusted_seller")
+                    and ai_check.get("reputation_score", 0) >= MIN_SELLER_REPUTATION_SCORE
+                    and ai_check.get("research_sources")
+                ):
+                    seller_name = ai_check["seller"]
+                    reputation_score = ai_check["reputation_score"]
+                    reputation_summary = ai_check.get("reputation_summary", "")
+                    research_sources = ai_check["research_sources"]
                     outlook = ai_check.get("discount_outlook") or ""
                     reason = ai_check.get("reason") or ""
-                    combined_reason = f"Satıcı: {seller_name} | {outlook} — {reason}".strip(" —|")
+                    combined_reason = f"{outlook} — {reason}".strip(" —|")
 
                     supabase.table("found_deals").insert({
                         "tracker_id": t["id"],
@@ -514,19 +590,30 @@ def main():
                         "price": item["price"],
                         "product_url": item["url"],
                         "source": item["source"],
+                        "seller": seller_name,
+                        "seller_reputation_score": reputation_score,
+                        "seller_reputation_summary": reputation_summary,
+                        "seller_research_sources": research_sources,
                         "ai_reason": combined_reason,
                     }).execute()
 
                     price_str = f"{item['price']:,.0f} TL" if item["price"] > 0 else "Forum Konusu"
+                    research_links = "\n".join(
+                        f"• {source['title']}: {source['url']}"
+                        for source in research_sources[:2]
+                    )
                     msg = (
                         f"🔥 *FIRSAT YAKALANDI!*\n\n"
                         f"🔎 *Arama:* {kw}\n"
                         f"📦 *Ürün:* {item['title']}\n"
                         f"💰 *Fiyat:* {price_str}\n"
                         f"🏪 *Kaynak:* {item['source']}\n"
-                        f"🛡️ *Satıcı:* {seller_name} (Güvenilir)\n"
+                        f"🛡️ *Satıcı:* {seller_name}\n"
+                        f"⭐ *Satıcı itibarı:* {reputation_score}/100\n"
+                        f"🔍 *Satıcı araştırması:* {reputation_summary}\n"
                         f"📉 *İndirim Analizi:* {outlook}\n"
                         f"🤖 *AI Notu:* {reason}\n\n"
+                        f"📚 *Araştırma kaynakları:*\n{research_links}\n\n"
                         f"👉 {item['url']}"
                     )
                     send_whatsapp(wa_phone, msg)
