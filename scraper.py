@@ -9,7 +9,6 @@ from bs4 import BeautifulSoup
 from supabase import create_client
 from google import genai
 from playwright.sync_api import sync_playwright
-from playwright_stealth import stealth_sync
 
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
@@ -122,13 +121,16 @@ def main():
         return
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"]
+        )
         context = browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             locale="tr-TR"
         )
         page = context.new_page()
-        stealth_sync(page)
+        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
         search_cache = {}
 
