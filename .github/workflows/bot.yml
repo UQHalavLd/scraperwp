@@ -8,10 +8,7 @@ on:
 jobs:
   run-scraper:
     runs-on: ubuntu-latest
-    jobs:
-      run-scraper:
-        runs-on: ubuntu-latest
-        environment: .env
+    environment: .env
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
