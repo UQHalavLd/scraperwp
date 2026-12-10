@@ -93,10 +93,20 @@ export async function POST(request: NextRequest) {
     }
 
     const supabase = await createClient();
+    const { data: existingProfile } = await supabase
+      .from("profiles")
+      .select("id")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const userId = existingProfile?.id ?? randomUUID();
+
     const { data, error } = await supabase
       .from("trackers")
       .insert({
         id: randomUUID(),
+        user_id: userId,
         keyword,
         sources,
         max_price: maxPrice,
