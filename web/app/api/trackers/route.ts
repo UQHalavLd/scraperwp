@@ -59,7 +59,9 @@ export async function POST(request: NextRequest) {
       ALLOWED_SOURCES.includes(s as DealSource)
     );
     const maxPrice = Number(body?.max_price);
-    const checkInterval = Number(body?.check_interval) as CheckInterval;
+    const intervalMinutes = Number(
+      body?.interval_minutes ?? body?.check_interval
+    ) as CheckInterval;
 
     if (!keyword) {
       return NextResponse.json(
@@ -82,7 +84,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!ALLOWED_INTERVALS.includes(checkInterval)) {
+    if (!ALLOWED_INTERVALS.includes(intervalMinutes)) {
       return NextResponse.json(
         { error: "Kontrol sıklığı 15, 30 veya 60 dakika olmalıdır." },
         { status: 400 }
@@ -96,7 +98,7 @@ export async function POST(request: NextRequest) {
         keyword,
         sources,
         max_price: maxPrice,
-        check_interval: checkInterval,
+        interval_minutes: intervalMinutes,
         is_active: true,
       })
       .select()

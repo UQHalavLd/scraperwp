@@ -18,7 +18,7 @@ export interface Tracker {
   keyword: string;
   sources: DealSource[];
   max_price: number;
-  check_interval: CheckInterval;
+  interval_minutes: CheckInterval;
   is_active: boolean;
   created_at?: string;
 }
@@ -29,7 +29,9 @@ export interface FoundDeal {
   title?: string | null;
   keyword?: string | null;
   price: number;
+  ai_reason?: string | null;
   ai_note?: string | null;
+  product_url?: string | null;
   url?: string | null;
   link?: string | null;
   source?: string | null;

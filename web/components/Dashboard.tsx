@@ -11,6 +11,7 @@ import {
   ExternalLink,
   LogOut,
   MessageCircle,
+  Pencil,
   Plus,
   Radar,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  X,
 } from "lucide-react";
 import type { CheckInterval, DealSource, FoundDeal, Profile, Tracker } from "@/lib/types";
 
@@ -86,6 +88,9 @@ export default function Dashboard() {
   // 1) WhatsApp Phone Form State
   const [phoneInput, setPhoneInput] = useState("");
   const [savingPhone, setSavingPhone] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [editingPhoneValue, setEditingPhoneValue] = useState("");
+  const [savingProfileEdit, setSavingProfileEdit] = useState(false);
 
   // 2) Tracker Form State
   const [keyword, setKeyword] = useState("");
@@ -211,6 +216,40 @@ export default function Dashboard() {
     }
   }
 
+  function handleStartEditPhone(profile: Profile) {
+    setEditingProfileId(profile.id);
+    setEditingPhoneValue(profile.whatsapp_phone);
+  }
+
+  async function handleSaveEditPhone(id: string) {
+    const cleaned = editingPhoneValue.replace(/\D/g, "");
+    if (cleaned.length < 10) {
+      showToast("error", "Geçerli bir WhatsApp numarası girin (Örn: 905321234567).");
+      return;
+    }
+    setSavingProfileEdit(true);
+    try {
+      const res = await fetch(`/api/profiles/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ whatsapp_phone: cleaned }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast("error", json.error || "Numara güncellenemedi.");
+        return;
+      }
+      setProfiles((prev) => prev.map((p) => (p.id === id ? json.data : p)));
+      setEditingProfileId(null);
+      setEditingPhoneValue("");
+      showToast("success", "WhatsApp numarası güncellendi.");
+    } catch {
+      showToast("error", "Numara güncellenirken hata oluştu.");
+    } finally {
+      setSavingProfileEdit(false);
+    }
+  }
+
   // 2) Add Tracker Rule
   function toggleSourceSelection(source: DealSource) {
     setSelectedSources((prev) =>
@@ -243,7 +282,7 @@ export default function Dashboard() {
           keyword: keyword.trim(),
           sources: selectedSources,
           max_price: parsedPrice,
-          check_interval: checkInterval,
+          interval_minutes: checkInterval,
         }),
       });
       const json = await res.json();
@@ -429,7 +468,7 @@ export default function Dashboard() {
               <p className="text-amber-200/75">
                 Proje kökünde <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-amber-100">.env.local</code> dosyası oluşturup{" "}
                 <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-amber-100">NEXT_PUBLIC_SUPABASE_URL</code> ve{" "}
-                <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-amber-100">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> değerlerini ekleyin. Tablolar için{" "}
+                <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-amber-100">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> değerlerini ekleyin. Tablolar için{" "}
                 <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-amber-100">supabase/schema.sql</code> dosyasını kullanabilirsiniz.
               </p>
             </div>
@@ -539,27 +578,71 @@ export default function Dashboard() {
                   Henüz kayıtlı WhatsApp numarası yok.
                 </div>
               ) : (
-                profiles.map((profile) => (
-                  <div
-                    key={profile.id}
-                    className="group flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#09090b]/70 px-3 py-2.5 hover:border-white/[0.12] transition"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="h-2 w-2 rounded-full bg-emerald-400/80" />
-                      <span className="text-sm font-mono text-zinc-200">
-                        +{profile.whatsapp_phone}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeletePhone(profile.id)}
-                      aria-label="Numarayı sil"
-                      className="rounded-md p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-400 transition cursor-pointer"
+                profiles.map((profile) => {
+                  const isEditing = editingProfileId === profile.id;
+                  return (
+                    <div
+                      key={profile.id}
+                      className="group flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#09090b]/70 px-3 py-2.5 hover:border-white/[0.12] transition"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))
+                      {isEditing ? (
+                        <div className="flex flex-1 items-center gap-2">
+                          <input
+                            type="tel"
+                            value={editingPhoneValue}
+                            onChange={(e) => setEditingPhoneValue(e.target.value)}
+                            placeholder="905321234567"
+                            className="flex-1 rounded-md border border-indigo-500/40 bg-[#111113] px-2.5 py-1 text-xs font-mono text-zinc-100 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingProfileEdit}
+                            onClick={() => handleSaveEditPhone(profile.id)}
+                            aria-label="Numarayı kaydet"
+                            className="rounded-md bg-emerald-500/20 p-1.5 text-emerald-300 hover:bg-emerald-500/30 transition cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingProfileId(null)}
+                            aria-label="İptal"
+                            className="rounded-md p-1.5 text-zinc-400 hover:bg-white/[0.08] transition cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2.5">
+                            <span className="h-2 w-2 rounded-full bg-emerald-400/80" />
+                            <span className="text-sm font-mono text-zinc-200">
+                              +{profile.whatsapp_phone}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditPhone(profile)}
+                              aria-label="Numarayı düzenle"
+                              className="rounded-md p-1.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 transition cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePhone(profile.id)}
+                              aria-label="Numarayı sil"
+                              className="rounded-md p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-400 transition cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -790,7 +873,7 @@ export default function Dashboard() {
                       <div className="mt-1 flex items-center gap-3 text-xs text-zinc-500 font-mono">
                         <span>Maks: {formatPriceTRY(tracker.max_price)}</span>
                         <span>•</span>
-                        <span>Her {tracker.check_interval} dk</span>
+                        <span>Her {tracker.interval_minutes} dk</span>
                       </div>
                     </div>
                   </div>
@@ -869,7 +952,8 @@ export default function Dashboard() {
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               {deals.map((deal) => {
-                const dealUrl = deal.url || deal.link;
+                const dealUrl = deal.product_url || deal.url || deal.link;
+                const dealAiNote = deal.ai_reason || deal.ai_note;
                 return (
                   <article
                     key={deal.id}
@@ -898,14 +982,14 @@ export default function Dashboard() {
                         </div>
                       </div>
 
-                      {deal.ai_note && (
+                      {dealAiNote && (
                         <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/[0.07] p-3">
                           <div className="flex items-center gap-1.5 text-[11px] font-medium text-indigo-300 mb-1">
                             <Sparkles className="h-3 w-3" />
                             <span>AI Değerlendirmesi</span>
                           </div>
                           <p className="text-xs leading-relaxed text-zinc-300">
-                            {deal.ai_note}
+                            {dealAiNote}
                           </p>
                         </div>
                       )}

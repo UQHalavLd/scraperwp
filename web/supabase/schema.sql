@@ -1,5 +1,4 @@
 -- Fırsat Paneli Supabase Veritabanı Şeması
--- Bu SQL kodunu Supabase Dashboard -> SQL Editor bölümünde çalıştırın.
 
 -- 1. WhatsApp numaralarının tutulduğu profiles tablosu
 create table if not exists public.profiles (
@@ -14,7 +13,7 @@ create table if not exists public.trackers (
   keyword text not null,
   sources text[] not null default array['akakce']::text[],
   max_price numeric not null,
-  check_interval integer not null default 30 check (check_interval in (15, 30, 60)),
+  interval_minutes integer not null default 30 check (interval_minutes in (15, 30, 60)),
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );
@@ -26,13 +25,13 @@ create table if not exists public.found_deals (
   title text,
   keyword text,
   price numeric not null,
-  ai_note text,
-  url text,
+  ai_reason text,
+  product_url text,
   source text,
   created_at timestamptz not null default now()
 );
 
--- RLS Politikaları (Admin paneli doğrudan erişim için)
+-- RLS Politikaları
 alter table public.profiles enable row level security;
 alter table public.trackers enable row level security;
 alter table public.found_deals enable row level security;
