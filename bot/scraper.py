@@ -108,6 +108,30 @@ DEFAULT_HEADERS = {
 }
 
 
+_DA_AMOUNT = r"\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[,.]\d{1,2})?"
+_DA_PRICE_RE = re.compile(
+    rf"(?<![\w])(?:(?:₺|TL|TRY)\s*({_DA_AMOUNT})|({_DA_AMOUNT})\s*(?:TL|TRY|₺)|({_DA_AMOUNT})\s*[Kk])",
+    re.IGNORECASE,
+)
+
+
+def extract_da_price(text: str) -> float:
+    """deal-watcher mantığıyla forum başlığından TL/TRY/₺/K fiyatını çıkarır."""
+    for match in _DA_PRICE_RE.finditer(text or ""):
+        raw = match.group(1) or match.group(2) or match.group(3)
+        if not raw:
+            continue
+        if match.group(3):
+            try:
+                return round(float(raw.replace(",", ".")) * 1000.0, 2)
+            except ValueError:
+                continue
+        val = parse_tr_price(raw)
+        if val > 0:
+            return val
+    return 0.0
+
+
 def scrape_donanimarsivi(keyword: str):
     results = []
     try:
@@ -117,18 +141,20 @@ def scrape_donanimarsivi(keyword: str):
             headers=headers,
             timeout=15,
         )
-        if res.status_code == 403 or "Just a moment" in res.text or "Bir dakika lütfen" in res.text:
-            print("DA Forum: Cloudflare/anti-bot koruması nedeniyle erişilemedi (HTTP 403).")
+        head = res.text[:20000].casefold()
+        if res.status_code in (401, 403) or "just a moment" in head or "bir dakika lütfen" in head or "captcha" in head or "challenge" in head:
+            print(f"DA Forum: Erişim/anti-bot engeli nedeniyle atlandı (HTTP {res.status_code}).")
             return results
         soup = BeautifulSoup(res.text, "html.parser")
-        for thread in soup.select(".structItem--thread")[:20]:
-            title_el = thread.select_one(".structItem-title a")
+        for thread in soup.select("article.topic-row, div.structItem--thread")[:20]:
+            title_el = thread.select_one("a.topic-title, .structItem-title > a[data-tp-primary], .structItem-title a")
             if title_el:
                 title = title_el.get_text(strip=True)
                 if keyword.lower() in title.lower():
                     full_url = normalize_url("https://forum.donanimarsivi.com", title_el.get("href"))
                     if full_url:
-                        results.append({"title": title, "price": 0, "url": full_url, "source": "DA Sıcak Fırsatlar"})
+                        price = extract_da_price(title)
+                        results.append({"title": title, "price": price, "url": full_url, "source": "DA Sıcak Fırsatlar"})
     except Exception as e:
         print(f"DA Forum hatası ({keyword}): {e}")
     return results
