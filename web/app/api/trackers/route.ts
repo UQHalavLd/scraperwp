@@ -61,7 +61,13 @@ export async function POST(request: NextRequest) {
     const sources = sourcesRaw.filter((s: unknown): s is DealSource =>
       ALLOWED_SOURCES.includes(s as DealSource)
     );
-    const maxPrice = Number(body?.max_price);
+    const rawMaxPrice = body?.max_price;
+    const maxPrice =
+      rawMaxPrice === null ||
+      rawMaxPrice === undefined ||
+      (typeof rawMaxPrice === "string" && rawMaxPrice.trim() === "")
+        ? null
+        : Number(rawMaxPrice);
     const intervalMinutes = Number(
       body?.interval_minutes ?? body?.check_interval
     ) as CheckInterval;
@@ -80,9 +86,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!Number.isFinite(maxPrice) || maxPrice <= 0) {
+    if (maxPrice !== null && (!Number.isFinite(maxPrice) || maxPrice <= 0)) {
       return NextResponse.json(
-        { error: "Geçerli bir maksimum fiyat girin." },
+        { error: "Maksimum fiyat boş bırakılmalı veya sıfırdan büyük olmalıdır." },
         { status: 400 }
       );
     }

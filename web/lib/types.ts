@@ -20,10 +20,15 @@ export interface Tracker {
   user_id?: string | null;
   keyword: string;
   sources: DealSource[];
-  max_price: number;
+  max_price: number | null;
   interval_minutes: CheckInterval;
   is_active: boolean;
   created_at?: string;
+}
+
+export interface SellerResearchSource {
+  title: string;
+  url: string;
 }
 
 export interface FoundDeal {
@@ -38,5 +43,12 @@ export interface FoundDeal {
   url?: string | null;
   link?: string | null;
   source?: string | null;
+  seller?: string | null;
+  seller_reputation_score?: number | null;
+  seller_reputation_summary?: string | null;
+  seller_research_sources?: SellerResearchSource[] | null;
+  warranty_type?: string | null;
+  warranty_summary?: string | null;
+  listing_details?: string | null;
   created_at?: string;
 }

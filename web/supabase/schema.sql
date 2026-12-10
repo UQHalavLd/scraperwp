@@ -13,7 +13,7 @@ create table if not exists public.trackers (
   user_id uuid references public.profiles(id) on delete set null,
   keyword text not null,
   sources text[] not null default array['akakce']::text[],
-  max_price numeric not null,
+  max_price numeric,
   interval_minutes integer not null default 5 check (interval_minutes in (5, 15, 30, 60)),
   is_active boolean not null default true,
   last_run_at timestamptz,
@@ -24,6 +24,7 @@ create table if not exists public.trackers (
 alter table public.trackers
   add column if not exists user_id uuid references public.profiles(id) on delete set null,
   add column if not exists last_run_at timestamptz;
+alter table public.trackers alter column max_price drop not null;
 
 -- 3. Yakalanan fırsatlar
 create table if not exists public.found_deals (
@@ -36,12 +37,26 @@ create table if not exists public.found_deals (
   ai_reason text,
   product_url text,
   source text,
+  seller text,
+  seller_reputation_score integer,
+  seller_reputation_summary text,
+  seller_research_sources jsonb not null default '[]'::jsonb,
+  warranty_type text,
+  warranty_summary text,
+  listing_details text,
   created_at timestamptz not null default now()
 );
 
 alter table public.found_deals
   add column if not exists user_id uuid references public.profiles(id) on delete set null,
-  add column if not exists source text;
+  add column if not exists source text,
+  add column if not exists seller text,
+  add column if not exists seller_reputation_score integer,
+  add column if not exists seller_reputation_summary text,
+  add column if not exists seller_research_sources jsonb not null default '[]'::jsonb,
+  add column if not exists warranty_type text,
+  add column if not exists warranty_summary text,
+  add column if not exists listing_details text;
 
 -- Yetkiler ve RLS Politikaları
 grant usage on schema public to anon, authenticated;

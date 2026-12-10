@@ -80,6 +80,19 @@ function formatSourceBadge(source?: string | null): string {
   return source;
 }
 
+function formatWarranty(warrantyType?: string | null): string {
+  switch (warrantyType) {
+    case "official_distributor":
+      return "Distribütör garantisi doğrulandı";
+    case "importer":
+      return "İthalatçı garantili";
+    case "none":
+      return "Garanti yok";
+    default:
+      return "Garanti bilgisi teyit edilemedi";
+  }
+}
+
 export default function Dashboard() {
   const router = useRouter();
 
@@ -313,9 +326,9 @@ export default function Dashboard() {
       showToast("error", "En az bir kaynak seçmelisiniz.");
       return;
     }
-    const parsedPrice = Number(maxPrice);
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      showToast("error", "Geçerli bir maksimum fiyat girin.");
+    const parsedPrice = maxPrice.trim() ? Number(maxPrice) : null;
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice <= 0)) {
+      showToast("error", "Maksimum fiyat boş bırakılmalı veya sıfırdan büyük olmalıdır.");
       return;
     }
 
@@ -445,7 +458,7 @@ export default function Dashboard() {
   function handleStartEditTracker(tracker: Tracker) {
     setEditingTrackerId(tracker.id);
     setEditKeyword(tracker.keyword);
-    setEditMaxPrice(String(tracker.max_price));
+    setEditMaxPrice(tracker.max_price == null ? "" : String(tracker.max_price));
     setEditSources(tracker.sources ?? ["akakce"]);
     setEditInterval(tracker.interval_minutes || 5);
     setEditUserId(tracker.user_id ?? "");
@@ -466,9 +479,9 @@ export default function Dashboard() {
       showToast("error", "En az bir kaynak seçmelisiniz.");
       return;
     }
-    const parsedPrice = Number(editMaxPrice);
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      showToast("error", "Geçerli bir maksimum fiyat girin.");
+    const parsedPrice = editMaxPrice.trim() ? Number(editMaxPrice) : null;
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice <= 0)) {
+      showToast("error", "Maksimum fiyat boş bırakılmalı veya sıfırdan büyük olmalıdır.");
       return;
     }
 
@@ -851,7 +864,7 @@ export default function Dashboard() {
                 Yeni Takip Kuralı Oluştur
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Anahtar kelime, kaynak, hedef fiyat ve kontrol sıklığı belirleyin
+                Anahtar kelime, kaynak ve kontrol sıklığı belirleyin; fiyat sınırı isteğe bağlıdır
               </p>
             </div>
 
@@ -879,7 +892,7 @@ export default function Dashboard() {
                     htmlFor="tracker-max-price"
                     className="block text-xs font-medium text-zinc-300"
                   >
-                    Maksimum Fiyat (₺)
+                    Maksimum Fiyat (₺) — isteğe bağlı
                   </label>
                   <input
                     id="tracker-max-price"
@@ -888,7 +901,7 @@ export default function Dashboard() {
                     step="1"
                     value={maxPrice}
                     onChange={(e) => setMaxPrice(e.target.value)}
-                    placeholder="Örn: 25000"
+                    placeholder="Boş bırakırsanız fiyat sınırı olmaz"
                     className="w-full rounded-lg border border-white/[0.09] bg-[#09090b] px-3 py-2 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/60 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition"
                   />
                 </div>
@@ -1100,7 +1113,7 @@ export default function Dashboard() {
                           min="1"
                           value={editMaxPrice}
                           onChange={(e) => setEditMaxPrice(e.target.value)}
-                          placeholder="Maksimum Fiyat (₺)"
+                          placeholder="Maksimum Fiyat (₺) — isteğe bağlı"
                           className="rounded-lg border border-indigo-500/40 bg-[#09090b] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none"
                         />
                       </div>
@@ -1215,7 +1228,11 @@ export default function Dashboard() {
                         </div>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-zinc-500 font-mono">
-                        <span>Maks: {formatPriceTRY(tracker.max_price)}</span>
+                        <span>
+                          {tracker.max_price == null
+                            ? "Fiyat sınırı yok"
+                            : `Maks: ${formatPriceTRY(tracker.max_price)}`}
+                        </span>
                         <span>•</span>
                         <span>Her {tracker.interval_minutes} dk</span>
                         {tracker.user_id && profilePhoneMap.get(tracker.user_id) && (
@@ -1391,6 +1408,78 @@ export default function Dashboard() {
                           </span>
                         </div>
                       </div>
+
+                      {deal.seller && (
+                        <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/[0.06] p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-emerald-200">
+                              Satıcı: {deal.seller}
+                            </span>
+                            {deal.seller_reputation_score != null && (
+                              <span className="shrink-0 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-mono text-emerald-300">
+                                İtibar {deal.seller_reputation_score}/100
+                              </span>
+                            )}
+                          </div>
+                          {deal.seller_reputation_summary && (
+                            <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+                              {deal.seller_reputation_summary}
+                            </p>
+                          )}
+                          {!!deal.seller_research_sources?.length && (
+                            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+                              {deal.seller_research_sources.slice(0, 3).map((source) => (
+                                <a
+                                  key={source.url}
+                                  href={source.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
+                                >
+                                  {source.title}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {deal.warranty_type && (
+                        <div
+                          className={`rounded-lg border p-3 ${
+                            deal.warranty_type === "unknown"
+                              ? "border-amber-500/25 bg-amber-500/[0.06]"
+                              : "border-white/[0.08] bg-white/[0.03]"
+                          }`}
+                        >
+                          <p
+                            className={`text-xs font-medium ${
+                              deal.warranty_type === "unknown"
+                                ? "text-amber-200"
+                                : "text-zinc-200"
+                            }`}
+                          >
+                            Garanti: {formatWarranty(deal.warranty_type)}
+                          </p>
+                          {deal.warranty_summary && (
+                            <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                              {deal.warranty_summary}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {deal.listing_details && (
+                        <details className="rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-2">
+                          <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-200">
+                            İncelenen ilan açıklaması
+                          </summary>
+                          <p className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-zinc-400">
+                            {deal.listing_details}
+                          </p>
+                        </details>
+                      )}
 
                       {dealAiNote && (
                         <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/[0.07] p-3">

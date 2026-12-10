@@ -36,7 +36,7 @@ export async function PATCH(
     const updates: {
       is_active?: boolean;
       keyword?: string;
-      max_price?: number;
+      max_price?: number | null;
       sources?: DealSource[];
       interval_minutes?: CheckInterval;
       user_id?: string | null;
@@ -64,10 +64,15 @@ export async function PATCH(
     }
 
     if (Object.hasOwn(body, "max_price")) {
-      const maxPrice = Number(body.max_price);
-      if (!Number.isFinite(maxPrice) || maxPrice <= 0) {
+      const rawMaxPrice = body.max_price;
+      const maxPrice =
+        rawMaxPrice === null ||
+        (typeof rawMaxPrice === "string" && rawMaxPrice.trim() === "")
+          ? null
+          : Number(rawMaxPrice);
+      if (maxPrice !== null && (!Number.isFinite(maxPrice) || maxPrice <= 0)) {
         return NextResponse.json(
-          { error: "Geçerli bir maksimum fiyat girin." },
+          { error: "Maksimum fiyat boş bırakılmalı veya sıfırdan büyük olmalıdır." },
           { status: 400 }
         );
       }
