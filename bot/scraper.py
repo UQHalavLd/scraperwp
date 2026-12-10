@@ -4,8 +4,10 @@ import json
 import time
 import random
 import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 import requests
+from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 from supabase import create_client
 from google import genai
@@ -133,30 +135,54 @@ def extract_da_price(text: str) -> float:
 
 
 def scrape_donanimarsivi(keyword: str):
+    """Google News RSS üzerinden Donanım Arşivi Sıcak Fırsatlar konularını tarar."""
     results = []
+    query = f'site:forum.donanimarsivi.com "{keyword}" when:2d'
+    rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
     try:
-        headers = {**DEFAULT_HEADERS, "User-Agent": random.choice(USER_AGENTS)}
-        res = requests.get(
-            "https://forum.donanimarsivi.com/forumlar/sicak-firsatlar.261/",
-            headers=headers,
-            timeout=15,
-        )
-        head = res.text[:20000].casefold()
-        if res.status_code in (401, 403) or "just a moment" in head or "bir dakika lütfen" in head or "captcha" in head or "challenge" in head:
-            print(f"DA Forum: Erişim/anti-bot engeli nedeniyle atlandı (HTTP {res.status_code}).")
-            return results
-        soup = BeautifulSoup(res.text, "html.parser")
-        for thread in soup.select("article.topic-row, div.structItem--thread")[:20]:
-            title_el = thread.select_one("a.topic-title, .structItem-title > a[data-tp-primary], .structItem-title a")
-            if title_el:
-                title = title_el.get_text(strip=True)
-                if keyword.lower() in title.lower():
-                    full_url = normalize_url("https://forum.donanimarsivi.com", title_el.get("href"))
-                    if full_url:
-                        price = extract_da_price(title)
-                        results.append({"title": title, "price": price, "url": full_url, "source": "DA Sıcak Fırsatlar"})
+        res = cffi_requests.get(rss_url, impersonate="chrome124", timeout=15)
+        if res.status_code == 200:
+            root = ET.fromstring(res.text)
+            for item in root.findall(".//item")[:8]:
+                title_el = item.find("title")
+                link_el = item.find("link")
+                if title_el is not None and link_el is not None and title_el.text and link_el.text:
+                    title = title_el.text.replace(" - Donanım Arşivi Forum", "").strip()
+                    price = extract_da_price(title)
+                    results.append({
+                        "title": title,
+                        "price": price,
+                        "url": link_el.text.strip(),
+                        "source": "DA Sıcak Fırsatlar",
+                    })
     except Exception as e:
-        print(f"DA Forum hatası ({keyword}): {e}")
+        print(f"DA RSS hatası ({keyword}): {e}")
+    return results
+
+
+def scrape_donanimhaber(keyword: str):
+    """Google News RSS üzerinden DonanımHaber Sıcak Fırsatlar konularını tarar."""
+    results = []
+    query = f'site:forum.donanimhaber.com "{keyword}" when:2d'
+    rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
+    try:
+        res = cffi_requests.get(rss_url, impersonate="chrome124", timeout=15)
+        if res.status_code == 200:
+            root = ET.fromstring(res.text)
+            for item in root.findall(".//item")[:8]:
+                title_el = item.find("title")
+                link_el = item.find("link")
+                if title_el is not None and link_el is not None and title_el.text and link_el.text:
+                    title = title_el.text.replace(" - DonanımHaber Forum", "").strip()
+                    price = extract_da_price(title)
+                    results.append({
+                        "title": title,
+                        "price": price,
+                        "url": link_el.text.strip(),
+                        "source": "DH Sıcak Fırsatlar",
+                    })
+    except Exception as e:
+        print(f"DH RSS hatası ({keyword}): {e}")
     return results
 
 
@@ -242,29 +268,34 @@ def scrape_trendyol(page, keyword: str):
 
 
 def scrape_hepsiburada(page, keyword: str):
+    """Cimri üzerinden Hepsiburada/mağaza fiyatlarını çeker."""
     results = []
     try:
-        search_url = f"https://www.hepsiburada.com/ara?q={urllib.parse.quote(keyword)}&siralama=artanfiyat"
+        search_url = f"https://www.cimri.com/arama?q={urllib.parse.quote(keyword)}&sort=price%2Casc"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(2.5, 4.5))
-        if "Güvenlik" in (page.title() or ""):
-            print("Hepsiburada: Anti-bot güvenlik doğrulaması nedeniyle erişilemedi.")
-            return results
-        items = page.query_selector_all("li[id^='i']")[:6]
+        time.sleep(random.uniform(2.5, 4.0))
+        items = page.query_selector_all("article")[:6]
         for item in items:
-            title_el = item.query_selector("h3[data-test-id='product-card-name']") or item.query_selector("h3")
-            price_el = item.query_selector("div[data-test-id='price-current-price']")
+            title_el = item.query_selector("h3")
             link_el = item.query_selector("a")
-            if title_el and price_el and link_el:
+            if title_el and link_el:
+                full_text = item.inner_text()
+                price = extract_last_tl_price(full_text)
+                if price == 0 and "TL" in full_text:
+                    lines = [l.strip() for l in full_text.split("\n") if "TL" in l]
+                    price = parse_tr_price(lines[0]) if lines else 0.0
                 title = title_el.inner_text().strip()
-                price = parse_tr_price(price_el.inner_text())
                 href = link_el.get_attribute("href") or ""
-                clean_href = href.split("?")[0]
-                full_url = normalize_url("https://www.hepsiburada.com", clean_href)
+                full_url = normalize_url("https://www.cimri.com", href)
                 if title and price > 0 and full_url:
-                    results.append({"title": title, "price": price, "url": full_url, "source": "Hepsiburada"})
+                    results.append({
+                        "title": title,
+                        "price": price,
+                        "url": full_url,
+                        "source": "Cimri (HB/Trendyol)",
+                    })
     except Exception as e:
-        print(f"Hepsiburada hatası ({keyword}): {e}")
+        print(f"Cimri/HB hatası ({keyword}): {e}")
     return results
 
 
@@ -405,13 +436,14 @@ def main():
         for t in due_trackers:
             kw = t["keyword"]
             max_price = t.get("max_price")
-            sources = t.get("sources") or ["akakce", "donanimarsivi", "amazon", "trendyol", "hepsiburada", "n11"]
+            sources = t.get("sources") or ["akakce", "donanimarsivi", "donanimhaber", "amazon", "trendyol", "hepsiburada", "n11"]
             wa_phone = profiles_map.get(t.get("user_id")) or default_phone
 
             candidates = []
             source_map = {
                 "akakce": lambda: scrape_akakce(page, kw),
                 "donanimarsivi": lambda: scrape_donanimarsivi(kw),
+                "donanimhaber": lambda: scrape_donanimhaber(kw),
                 "amazon": lambda: scrape_amazon(page, kw),
                 "trendyol": lambda: scrape_trendyol(page, kw),
                 "hepsiburada": lambda: scrape_hepsiburada(page, kw),

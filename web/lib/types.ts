@@ -1,6 +1,7 @@
 export type DealSource =
   | "akakce"
   | "donanimarsivi"
+  | "donanimhaber"
   | "amazon"
   | "trendyol"
   | "hepsiburada"

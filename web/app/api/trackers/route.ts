@@ -8,6 +8,7 @@ import type { CheckInterval, DealSource } from "@/lib/types";
 const ALLOWED_SOURCES: DealSource[] = [
   "akakce",
   "donanimarsivi",
+  "donanimhaber",
   "amazon",
   "trendyol",
   "hepsiburada",

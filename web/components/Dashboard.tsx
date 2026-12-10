@@ -26,6 +26,7 @@ import type { CheckInterval, DealSource, FoundDeal, Profile, Tracker } from "@/l
 const SOURCE_OPTIONS: DealSource[] = [
   "akakce",
   "donanimarsivi",
+  "donanimhaber",
   "amazon",
   "trendyol",
   "hepsiburada",
@@ -35,6 +36,7 @@ const SOURCE_OPTIONS: DealSource[] = [
 const SOURCE_LABELS: Record<DealSource, string> = {
   akakce: "Akakçe",
   donanimarsivi: "Donanım Arşivi",
+  donanimhaber: "DonanımHaber",
   amazon: "Amazon TR",
   trendyol: "Trendyol",
   hepsiburada: "Hepsiburada",
