@@ -95,11 +95,31 @@ def scrape_akakce(page, keyword: str):
     return results
 
 
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+]
+
+DEFAULT_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Cache-Control": "no-cache",
+}
+
+
 def scrape_donanimarsivi(keyword: str):
     results = []
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-        res = requests.get("https://forum.donanimarsivi.com/forumlar/sicak-firsatlar.261/", headers=headers, timeout=15)
+        headers = {**DEFAULT_HEADERS, "User-Agent": random.choice(USER_AGENTS)}
+        res = requests.get(
+            "https://forum.donanimarsivi.com/forumlar/sicak-firsatlar.261/",
+            headers=headers,
+            timeout=15,
+        )
+        if res.status_code == 403 or "Just a moment" in res.text or "Bir dakika lütfen" in res.text:
+            print("DA Forum: Cloudflare/anti-bot koruması nedeniyle erişilemedi (HTTP 403).")
+            return results
         soup = BeautifulSoup(res.text, "html.parser")
         for thread in soup.select(".structItem--thread")[:20]:
             title_el = thread.select_one(".structItem-title a")
@@ -201,6 +221,9 @@ def scrape_hepsiburada(page, keyword: str):
         search_url = f"https://www.hepsiburada.com/ara?q={urllib.parse.quote(keyword)}&siralama=artanfiyat"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
         time.sleep(random.uniform(2.5, 4.5))
+        if "Güvenlik" in (page.title() or ""):
+            print("Hepsiburada: Anti-bot güvenlik doğrulaması nedeniyle erişilemedi.")
+            return results
         items = page.query_selector_all("li[id^='i']")[:6]
         for item in items:
             title_el = item.query_selector("h3[data-test-id='product-card-name']") or item.query_selector("h3")
@@ -334,10 +357,13 @@ def main():
             ],
         )
         context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            user_agent=random.choice(USER_AGENTS),
             viewport={"width": 1366, "height": 768},
             locale="tr-TR",
             timezone_id="Europe/Istanbul",
+            extra_http_headers={
+                "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+            },
         )
         page = context.new_page()
         page.add_init_script(
