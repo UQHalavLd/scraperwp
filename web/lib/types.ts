@@ -47,5 +47,8 @@ export interface FoundDeal {
   seller_reputation_score?: number | null;
   seller_reputation_summary?: string | null;
   seller_research_sources?: SellerResearchSource[] | null;
+  warranty_type?: string | null;
+  warranty_summary?: string | null;
+  listing_details?: string | null;
   created_at?: string;
 }

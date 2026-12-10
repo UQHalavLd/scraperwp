@@ -80,6 +80,19 @@ function formatSourceBadge(source?: string | null): string {
   return source;
 }
 
+function formatWarranty(warrantyType?: string | null): string {
+  switch (warrantyType) {
+    case "official_distributor":
+      return "Distribütör garantisi doğrulandı";
+    case "importer":
+      return "İthalatçı garantili";
+    case "none":
+      return "Garanti yok";
+    default:
+      return "Garanti bilgisi teyit edilemedi";
+  }
+}
+
 export default function Dashboard() {
   const router = useRouter();
 
@@ -1430,6 +1443,42 @@ export default function Dashboard() {
                             </div>
                           )}
                         </div>
+                      )}
+
+                      {deal.warranty_type && (
+                        <div
+                          className={`rounded-lg border p-3 ${
+                            deal.warranty_type === "unknown"
+                              ? "border-amber-500/25 bg-amber-500/[0.06]"
+                              : "border-white/[0.08] bg-white/[0.03]"
+                          }`}
+                        >
+                          <p
+                            className={`text-xs font-medium ${
+                              deal.warranty_type === "unknown"
+                                ? "text-amber-200"
+                                : "text-zinc-200"
+                            }`}
+                          >
+                            Garanti: {formatWarranty(deal.warranty_type)}
+                          </p>
+                          {deal.warranty_summary && (
+                            <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                              {deal.warranty_summary}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {deal.listing_details && (
+                        <details className="rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-2">
+                          <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-200">
+                            İncelenen ilan açıklaması
+                          </summary>
+                          <p className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-zinc-400">
+                            {deal.listing_details}
+                          </p>
+                        </details>
                       )}
 
                       {dealAiNote && (

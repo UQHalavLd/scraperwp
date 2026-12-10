@@ -41,6 +41,9 @@ create table if not exists public.found_deals (
   seller_reputation_score integer,
   seller_reputation_summary text,
   seller_research_sources jsonb not null default '[]'::jsonb,
+  warranty_type text,
+  warranty_summary text,
+  listing_details text,
   created_at timestamptz not null default now()
 );
 
@@ -50,7 +53,10 @@ alter table public.found_deals
   add column if not exists seller text,
   add column if not exists seller_reputation_score integer,
   add column if not exists seller_reputation_summary text,
-  add column if not exists seller_research_sources jsonb not null default '[]'::jsonb;
+  add column if not exists seller_research_sources jsonb not null default '[]'::jsonb,
+  add column if not exists warranty_type text,
+  add column if not exists warranty_summary text,
+  add column if not exists listing_details text;
 
 -- Yetkiler ve RLS Politikaları
 grant usage on schema public to anon, authenticated;
