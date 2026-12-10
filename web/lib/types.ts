@@ -3,7 +3,8 @@ export type DealSource =
   | "donanimarsivi"
   | "amazon"
   | "trendyol"
-  | "hepsiburada";
+  | "hepsiburada"
+  | "n11";
 
 export type CheckInterval = 5 | 15 | 30 | 60;
 

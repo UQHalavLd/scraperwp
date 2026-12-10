@@ -19,8 +19,10 @@ GREEN_TOKEN = os.environ["GREEN_TOKEN"]
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
+
 def send_whatsapp(phone: str, text: str):
     if not phone:
+        print("WhatsApp numarası tanımlı değil, mesaj gönderilmedi.")
         return
     clean_phone = "".join(c for c in phone if c.isdigit())
     if clean_phone.startswith("0"):
@@ -37,7 +39,10 @@ def send_whatsapp(phone: str, text: str):
     except Exception as e:
         print(f"WhatsApp gönderim hatası ({clean_phone}): {e}")
 
+
 def parse_tr_price(raw_text: str) -> float:
+    if not raw_text:
+        return 0.0
     cleaned = raw_text.replace("TL", "").replace("₺", "").strip()
     if "," in cleaned and "." in cleaned:
         cleaned = cleaned.replace(".", "").replace(",", ".")
@@ -48,28 +53,46 @@ def parse_tr_price(raw_text: str) -> float:
         if len(parts[-1]) == 3:
             cleaned = cleaned.replace(".", "")
     digits = "".join(c for c in cleaned if c.isdigit() or c == ".")
-    return float(digits) if digits else 0.0
+    try:
+        return float(digits) if digits else 0.0
+    except ValueError:
+        return 0.0
+
+
+def normalize_url(base: str, href: str | None) -> str:
+    if not href:
+        return ""
+    clean = href.strip()
+    if clean.startswith("//"):
+        return f"https:{clean}"
+    if clean.startswith("/"):
+        return f"{base}{clean}"
+    return clean
+
 
 def scrape_akakce(page, keyword: str):
     results = []
     try:
         search_url = f"https://www.akakce.com/arama/?q={urllib.parse.quote(keyword)}"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(2.5, 4.0))
-        items = page.query_selector_all("ul#APL > li")[:5]
+        time.sleep(random.uniform(2.0, 3.5))
+        items = page.query_selector_all("ul#APL > li")[:6]
+        if not items:
+            items = page.query_selector_all("ul.pl_v8 > li")[:6]
         for item in items:
-            title_el = item.query_selector("h3.pn_v8")
-            price_el = item.query_selector("span.pt_v8")
-            link_el = item.query_selector("a.pw_v8")
+            title_el = item.query_selector("h3.pn_v8") or item.query_selector("h3")
+            price_el = item.query_selector("span.pt_v8") or item.query_selector("span[class*='pt_']")
+            link_el = item.query_selector("a.pw_v8") or item.query_selector("a")
             if title_el and price_el and link_el:
                 title = title_el.inner_text().strip()
                 price = parse_tr_price(price_el.inner_text())
-                href = link_el.get_attribute("href")
-                full_url = f"https://www.akakce.com{href}" if href.startswith("/") else href
-                results.append({"title": title, "price": price, "url": full_url, "source": "Akakçe"})
+                full_url = normalize_url("https://www.akakce.com", link_el.get_attribute("href"))
+                if title and price > 0 and full_url:
+                    results.append({"title": title, "price": price, "url": full_url, "source": "Akakçe"})
     except Exception as e:
-        print(f"Akakçe hatası: {e}")
+        print(f"Akakçe hatası ({keyword}): {e}")
     return results
+
 
 def scrape_donanimarsivi(keyword: str):
     results = []
@@ -77,85 +100,118 @@ def scrape_donanimarsivi(keyword: str):
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         res = requests.get("https://forum.donanimarsivi.com/forumlar/sicak-firsatlar.261/", headers=headers, timeout=15)
         soup = BeautifulSoup(res.text, "html.parser")
-        for thread in soup.select(".structItem--thread")[:15]:
+        for thread in soup.select(".structItem--thread")[:20]:
             title_el = thread.select_one(".structItem-title a")
             if title_el:
                 title = title_el.get_text(strip=True)
                 if keyword.lower() in title.lower():
-                    href = title_el["href"]
-                    full_url = f"https://forum.donanimarsivi.com{href}"
-                    results.append({"title": title, "price": 0, "url": full_url, "source": "DA Sıcak Fırsatlar"})
+                    full_url = normalize_url("https://forum.donanimarsivi.com", title_el.get("href"))
+                    if full_url:
+                        results.append({"title": title, "price": 0, "url": full_url, "source": "DA Sıcak Fırsatlar"})
     except Exception as e:
-        print(f"DA Forum hatası: {e}")
+        print(f"DA Forum hatası ({keyword}): {e}")
     return results
+
 
 def scrape_amazon(page, keyword: str):
     results = []
     try:
         search_url = f"https://www.amazon.com.tr/s?k={urllib.parse.quote(keyword)}&s=price-asc-rank"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(2.5, 4.5))
-        items = page.query_selector_all("div[data-component-type='s-search-result']")[:5]
+        time.sleep(random.uniform(2.0, 4.0))
+        items = page.query_selector_all("div[data-component-type='s-search-result']")[:6]
         for item in items:
             title_el = item.query_selector("h2 span")
-            price_el = item.query_selector("span.a-price > span.a-offscreen")
-            link_el = item.query_selector("h2 a")
+            price_el = item.query_selector("span.a-price > span.a-offscreen") or item.query_selector("span.a-price-whole")
+            link_el = item.query_selector("h2 a") or item.query_selector("a.a-link-normal")
             if title_el and price_el and link_el:
                 title = title_el.inner_text().strip()
                 price = parse_tr_price(price_el.inner_text())
-                href = link_el.get_attribute("href")
+                href = link_el.get_attribute("href") or ""
                 clean_href = href.split("?")[0]
-                full_url = f"https://www.amazon.com.tr{clean_href}" if clean_href.startswith("/") else clean_href
-                results.append({"title": title, "price": price, "url": full_url, "source": "Amazon TR"})
+                full_url = normalize_url("https://www.amazon.com.tr", clean_href)
+                if title and price > 0 and full_url:
+                    results.append({"title": title, "price": price, "url": full_url, "source": "Amazon TR"})
     except Exception as e:
-        print(f"Amazon TR hatası: {e}")
+        print(f"Amazon TR hatası ({keyword}): {e}")
     return results
+
 
 def scrape_trendyol(page, keyword: str):
     results = []
     try:
         search_url = f"https://www.trendyol.com/sr?q={urllib.parse.quote(keyword)}&sst=PRICE_BY_ASC"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(2.5, 4.5))
-        items = page.query_selector_all("div.p-card-wrppr")[:5]
+        time.sleep(random.uniform(2.0, 4.0))
+        items = page.query_selector_all("div.p-card-wrppr")[:6]
         for item in items:
             title_el = item.query_selector("span.prdct-desc-cntnr-name")
             brand_el = item.query_selector("span.prdct-desc-cntnr-ttl")
-            price_el = item.query_selector("div.prc-box-dscntd")
+            price_el = item.query_selector("div.prc-box-dscntd") or item.query_selector("div.prc-box-orgnl")
             link_el = item.query_selector("a")
             if title_el and price_el and link_el:
                 brand = brand_el.inner_text().strip() if brand_el else ""
                 title = f"{brand} {title_el.inner_text().strip()}".strip()
                 price = parse_tr_price(price_el.inner_text())
-                href = link_el.get_attribute("href")
+                href = link_el.get_attribute("href") or ""
                 clean_href = href.split("?")[0]
-                full_url = f"https://www.trendyol.com{clean_href}" if clean_href.startswith("/") else clean_href
-                results.append({"title": title, "price": price, "url": full_url, "source": "Trendyol"})
+                full_url = normalize_url("https://www.trendyol.com", clean_href)
+                if title and price > 0 and full_url:
+                    results.append({"title": title, "price": price, "url": full_url, "source": "Trendyol"})
     except Exception as e:
-        print(f"Trendyol hatası: {e}")
+        print(f"Trendyol hatası ({keyword}): {e}")
     return results
+
 
 def scrape_hepsiburada(page, keyword: str):
     results = []
     try:
         search_url = f"https://www.hepsiburada.com/ara?q={urllib.parse.quote(keyword)}&siralama=artanfiyat"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(3.0, 5.0))
-        items = page.query_selector_all("li[id^='i']")[:5]
+        time.sleep(random.uniform(2.5, 4.5))
+        items = page.query_selector_all("li[id^='i']")[:6]
         for item in items:
-            title_el = item.query_selector("h3[data-test-id='product-card-name']")
+            title_el = item.query_selector("h3[data-test-id='product-card-name']") or item.query_selector("h3")
             price_el = item.query_selector("div[data-test-id='price-current-price']")
             link_el = item.query_selector("a")
             if title_el and price_el and link_el:
                 title = title_el.inner_text().strip()
                 price = parse_tr_price(price_el.inner_text())
-                href = link_el.get_attribute("href")
+                href = link_el.get_attribute("href") or ""
                 clean_href = href.split("?")[0]
-                full_url = f"https://www.hepsiburada.com{clean_href}" if clean_href.startswith("/") else clean_href
-                results.append({"title": title, "price": price, "url": full_url, "source": "Hepsiburada"})
+                full_url = normalize_url("https://www.hepsiburada.com", clean_href)
+                if title and price > 0 and full_url:
+                    results.append({"title": title, "price": price, "url": full_url, "source": "Hepsiburada"})
     except Exception as e:
-        print(f"Hepsiburada hatası: {e}")
+        print(f"Hepsiburada hatası ({keyword}): {e}")
     return results
+
+
+def scrape_n11(page, keyword: str):
+    results = []
+    try:
+        search_url = f"https://www.n11.com/arama?q={urllib.parse.quote(keyword)}&srt=PRICE_LOW"
+        page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+        time.sleep(random.uniform(2.0, 4.0))
+        items = page.query_selector_all("li.column div.pro")[:6]
+        if not items:
+            items = page.query_selector_all("ul.list-ul > li")[:6]
+        for item in items:
+            title_el = item.query_selector("h3.productName") or item.query_selector("h3")
+            price_el = item.query_selector(".newPrice ins") or item.query_selector("span.newPrice") or item.query_selector(".priceContainer ins")
+            link_el = item.query_selector("a.plink") or item.query_selector("a")
+            if title_el and price_el and link_el:
+                title = title_el.inner_text().strip()
+                price = parse_tr_price(price_el.inner_text())
+                href = link_el.get_attribute("href") or ""
+                clean_href = href.split("?")[0]
+                full_url = normalize_url("https://www.n11.com", clean_href)
+                if title and price > 0 and full_url:
+                    results.append({"title": title, "price": price, "url": full_url, "source": "N11"})
+    except Exception as e:
+        print(f"N11 hatası ({keyword}): {e}")
+    return results
+
 
 def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
     prompt = f"""
@@ -180,45 +236,76 @@ def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
         )
         clean_json = response.text.replace("```json", "").replace("```", "").strip()
         return json.loads(clean_json)
-    except Exception:
+    except Exception as e:
+        print(f"Gemini doğrulama hatası: {e}")
         return {"is_valid": False, "reason": "AI hatası"}
+
 
 def main():
     now = datetime.now(timezone.utc)
-    response = supabase.table("trackers").select("*, profiles(whatsapp_phone)").eq("is_active", True).execute()
+
+    # Profilleri çek (numara eşleştirmesi için)
+    profiles_res = supabase.table("profiles").select("id, whatsapp_phone").execute()
+    profiles_map = {p["id"]: p.get("whatsapp_phone") for p in (profiles_res.data or []) if p.get("id")}
+    default_phone = next((p.get("whatsapp_phone") for p in (profiles_res.data or []) if p.get("whatsapp_phone")), None)
+
+    response = supabase.table("trackers").select("*").eq("is_active", True).execute()
     trackers = response.data or []
-    
+    print(f"Aktif kural sayısı: {len(trackers)}")
+
     due_trackers = []
     for t in trackers:
-        last_run = datetime.fromisoformat(t["last_run_at"].replace("Z", "+00:00"))
-        diff_minutes = (now - last_run).total_seconds() / 60
-        if diff_minutes >= t["interval_minutes"]:
+        last_run_raw = t.get("last_run_at")
+        if not last_run_raw:
+            due_trackers.append(t)
+            continue
+        try:
+            last_run = datetime.fromisoformat(last_run_raw.replace("Z", "+00:00"))
+            diff_minutes = (now - last_run).total_seconds() / 60
+            interval = t.get("interval_minutes") or 5
+            if diff_minutes >= interval:
+                due_trackers.append(t)
+        except Exception:
             due_trackers.append(t)
 
     if not due_trackers:
         print("Taranacak kural yok.")
         return
 
+    print(f"Taranacak kural sayısı: {len(due_trackers)}")
+
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled"]
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ],
         )
         context = browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            locale="tr-TR"
+            viewport={"width": 1366, "height": 768},
+            locale="tr-TR",
+            timezone_id="Europe/Istanbul",
         )
         page = context.new_page()
-        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+        page.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined}); window.chrome = { runtime: {} };"
+        )
+        page.route(
+            "**/*.{png,jpg,jpeg,gif,svg,webp,woff,woff2,ttf,eot,ico,mp4,mp3}",
+            lambda route: route.abort(),
+        )
 
         search_cache = {}
 
         for t in due_trackers:
             kw = t["keyword"]
-            sources = t.get("sources") or ["akakce", "donanimarsivi", "amazon", "trendyol", "hepsiburada"]
-            profile = t.get("profiles") or {}
-            wa_phone = profile.get("whatsapp_phone")
-            
+            max_price = t.get("max_price")
+            sources = t.get("sources") or ["akakce", "donanimarsivi", "amazon", "trendyol", "hepsiburada", "n11"]
+            wa_phone = profiles_map.get(t.get("user_id")) or default_phone
+
             candidates = []
             source_map = {
                 "akakce": lambda: scrape_akakce(page, kw),
@@ -226,6 +313,7 @@ def main():
                 "amazon": lambda: scrape_amazon(page, kw),
                 "trendyol": lambda: scrape_trendyol(page, kw),
                 "hepsiburada": lambda: scrape_hepsiburada(page, kw),
+                "n11": lambda: scrape_n11(page, kw),
             }
 
             for src in sources:
@@ -233,22 +321,33 @@ def main():
                     cache_key = f"{src}:{kw.lower()}"
                     if cache_key not in search_cache:
                         search_cache[cache_key] = source_map[src]()
-                    candidates.extend(search_cache[cache_key])
+                    found_items = search_cache[cache_key]
+                    print(f"[{kw}] {src}: {len(found_items)} ürün bulundu")
+                    candidates.extend(found_items)
 
             for item in candidates:
-                exists = supabase.table("found_deals").select("id").eq("tracker_id", t["id"]).eq("product_url", item["url"]).execute()
+                if max_price and item["price"] > 0 and item["price"] > float(max_price):
+                    continue
+
+                exists = (
+                    supabase.table("found_deals")
+                    .select("id")
+                    .eq("tracker_id", t["id"])
+                    .eq("product_url", item["url"])
+                    .execute()
+                )
                 if exists.data:
                     continue
 
-                ai_check = verify_with_gemini(kw, t.get("max_price"), item)
+                ai_check = verify_with_gemini(kw, max_price, item)
                 if ai_check.get("is_valid"):
                     supabase.table("found_deals").insert({
                         "tracker_id": t["id"],
-                        "user_id": t["user_id"],
+                        "user_id": t.get("user_id"),
                         "title": item["title"],
                         "price": item["price"],
                         "product_url": item["url"],
-                        "ai_reason": ai_check.get("reason", "")
+                        "ai_reason": ai_check.get("reason", ""),
                     }).execute()
 
                     price_str = f"{item['price']:,.0f} TL" if item["price"] > 0 else "Forum Konusu"
@@ -263,9 +362,13 @@ def main():
                     )
                     send_whatsapp(wa_phone, msg)
 
-            supabase.table("trackers").update({"last_run_at": now.isoformat()}).eq("id", t["id"]).execute()
+            try:
+                supabase.table("trackers").update({"last_run_at": now.isoformat()}).eq("id", t["id"]).execute()
+            except Exception as e:
+                print(f"last_run_at güncellenemedi ({t['id']}): {e}")
 
         browser.close()
+
 
 if __name__ == "__main__":
     main()

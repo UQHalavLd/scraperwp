@@ -11,6 +11,7 @@ const ALLOWED_SOURCES: DealSource[] = [
   "amazon",
   "trendyol",
   "hepsiburada",
+  "n11",
 ];
 const ALLOWED_INTERVALS: CheckInterval[] = [5, 15, 30, 60];
 

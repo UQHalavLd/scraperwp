@@ -29,6 +29,7 @@ const SOURCE_OPTIONS: DealSource[] = [
   "amazon",
   "trendyol",
   "hepsiburada",
+  "n11",
 ];
 
 const SOURCE_LABELS: Record<DealSource, string> = {
@@ -37,6 +38,7 @@ const SOURCE_LABELS: Record<DealSource, string> = {
   amazon: "Amazon TR",
   trendyol: "Trendyol",
   hepsiburada: "Hepsiburada",
+  n11: "N11",
 };
 
 const INTERVAL_OPTIONS: CheckInterval[] = [5, 15, 30, 60];
