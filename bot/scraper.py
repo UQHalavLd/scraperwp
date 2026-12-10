@@ -510,8 +510,10 @@ def main():
                         "tracker_id": t["id"],
                         "user_id": t.get("user_id"),
                         "title": item["title"],
+                        "keyword": kw,
                         "price": item["price"],
                         "product_url": item["url"],
+                        "source": item["source"],
                         "ai_reason": combined_reason,
                     }).execute()
 

@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      userId = existingProfile?.id ?? randomUUID();
+      userId = existingProfile?.id ?? null;
     }
 
     const { data, error } = await supabase

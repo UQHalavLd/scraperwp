@@ -10,18 +10,26 @@ create table if not exists public.profiles (
 -- 2. Ürün / anahtar kelime takip kuralları
 create table if not exists public.trackers (
   id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.profiles(id) on delete set null,
   keyword text not null,
   sources text[] not null default array['akakce']::text[],
   max_price numeric not null,
   interval_minutes integer not null default 5 check (interval_minutes in (5, 15, 30, 60)),
   is_active boolean not null default true,
+  last_run_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+-- Mevcut kurulumlarda eksik takip alanlarını da ekle.
+alter table public.trackers
+  add column if not exists user_id uuid references public.profiles(id) on delete set null,
+  add column if not exists last_run_at timestamptz;
 
 -- 3. Yakalanan fırsatlar
 create table if not exists public.found_deals (
   id uuid primary key default gen_random_uuid(),
   tracker_id uuid references public.trackers(id) on delete set null,
+  user_id uuid references public.profiles(id) on delete set null,
   title text,
   keyword text,
   price numeric not null,
@@ -30,6 +38,10 @@ create table if not exists public.found_deals (
   source text,
   created_at timestamptz not null default now()
 );
+
+alter table public.found_deals
+  add column if not exists user_id uuid references public.profiles(id) on delete set null,
+  add column if not exists source text;
 
 -- Yetkiler ve RLS Politikaları
 grant usage on schema public to anon, authenticated;
