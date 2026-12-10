@@ -118,6 +118,15 @@ export default function Dashboard() {
   const [trackerSearch, setTrackerSearch] = useState("");
   const [nextRefreshSeconds, setNextRefreshSeconds] = useState(AUTO_REFRESH_SECONDS);
 
+  // Tracker Inline Edit State
+  const [editingTrackerId, setEditingTrackerId] = useState<string | null>(null);
+  const [editKeyword, setEditKeyword] = useState("");
+  const [editMaxPrice, setEditMaxPrice] = useState("");
+  const [editSources, setEditSources] = useState<DealSource[]>([]);
+  const [editInterval, setEditInterval] = useState<CheckInterval>(5);
+  const [editUserId, setEditUserId] = useState<string>("");
+  const [savingTrackerEdit, setSavingTrackerEdit] = useState(false);
+
   const showToast = useCallback(
     (type: "success" | "error", message: string) => {
       setToast({ type, message });
@@ -388,6 +397,64 @@ export default function Dashboard() {
     } catch {
       setTrackers(previous);
       showToast("error", "Kural silinirken hata oluştu.");
+    }
+  }
+
+  function handleStartEditTracker(tracker: Tracker) {
+    setEditingTrackerId(tracker.id);
+    setEditKeyword(tracker.keyword);
+    setEditMaxPrice(String(tracker.max_price));
+    setEditSources(tracker.sources ?? ["akakce"]);
+    setEditInterval(tracker.interval_minutes || 5);
+    setEditUserId(tracker.user_id ?? "");
+  }
+
+  function toggleEditSource(src: DealSource) {
+    setEditSources((prev) =>
+      prev.includes(src) ? prev.filter((s) => s !== src) : [...prev, src]
+    );
+  }
+
+  async function handleSaveEditTracker(id: string) {
+    if (!editKeyword.trim()) {
+      showToast("error", "Ürün veya anahtar kelime boş olamaz.");
+      return;
+    }
+    if (editSources.length === 0) {
+      showToast("error", "En az bir kaynak seçmelisiniz.");
+      return;
+    }
+    const parsedPrice = Number(editMaxPrice);
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      showToast("error", "Geçerli bir maksimum fiyat girin.");
+      return;
+    }
+
+    setSavingTrackerEdit(true);
+    try {
+      const res = await fetch(`/api/trackers/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          keyword: editKeyword.trim(),
+          max_price: parsedPrice,
+          sources: editSources,
+          interval_minutes: editInterval,
+          user_id: editUserId || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast("error", json.error || "Kural güncellenemedi.");
+        return;
+      }
+      setTrackers((prev) => prev.map((t) => (t.id === id ? json.data : t)));
+      setEditingTrackerId(null);
+      showToast("success", `"${json.data.keyword}" kuralı güncellendi.`);
+    } catch {
+      showToast("error", "Kural güncellenirken hata oluştu.");
+    } finally {
+      setSavingTrackerEdit(false);
     }
   }
 
@@ -960,7 +1027,106 @@ export default function Dashboard() {
                   : "Filtreye uygun takip kuralı bulunamadı."}
               </div>
             ) : (
-              filteredTrackers.map((tracker) => (
+              filteredTrackers.map((tracker) => {
+                const isEditingTracker = editingTrackerId === tracker.id;
+                if (isEditingTracker) {
+                  return (
+                    <div key={tracker.id} className="p-5 bg-white/[0.02] space-y-4">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={editKeyword}
+                          onChange={(e) => setEditKeyword(e.target.value)}
+                          placeholder="Ürün / Anahtar Kelime"
+                          className="rounded-lg border border-indigo-500/40 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 focus:outline-none"
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          value={editMaxPrice}
+                          onChange={(e) => setEditMaxPrice(e.target.value)}
+                          placeholder="Maksimum Fiyat (₺)"
+                          className="rounded-lg border border-indigo-500/40 bg-[#09090b] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {SOURCE_OPTIONS.map((src) => {
+                          const active = editSources.includes(src);
+                          return (
+                            <button
+                              key={src}
+                              type="button"
+                              onClick={() => toggleEditSource(src)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                                active
+                                  ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200"
+                                  : "border-white/[0.08] bg-[#09090b] text-zinc-400"
+                              }`}
+                            >
+                              {SOURCE_LABELS[src]}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex rounded-lg border border-white/[0.08] bg-[#09090b] p-0.5">
+                            {INTERVAL_OPTIONS.map((mins) => (
+                              <button
+                                key={mins}
+                                type="button"
+                                onClick={() => setEditInterval(mins)}
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-mono transition cursor-pointer ${
+                                  editInterval === mins
+                                    ? "bg-zinc-100 text-zinc-950 font-medium"
+                                    : "text-zinc-400 hover:text-zinc-200"
+                                }`}
+                              >
+                                {mins} dk
+                              </button>
+                            ))}
+                          </div>
+
+                          {profiles.length > 0 && (
+                            <select
+                              value={editUserId}
+                              onChange={(e) => setEditUserId(e.target.value)}
+                              className="rounded-lg border border-white/[0.08] bg-[#09090b] px-2.5 py-1.5 text-[11px] font-mono text-zinc-300 focus:outline-none"
+                            >
+                              {profiles.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  +{p.whatsapp_phone}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTrackerId(null)}
+                            className="rounded-lg border border-white/[0.08] px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                          >
+                            İptal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingTrackerEdit}
+                            onClick={() => handleSaveEditTracker(tracker.id)}
+                            className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-50 transition cursor-pointer"
+                          >
+                            {savingTrackerEdit ? "Kaydediliyor..." : "Kaydet"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
                 <div
                   key={tracker.id}
                   className="flex flex-col gap-3 px-5 py-3.5 hover:bg-white/[0.02] transition sm:flex-row sm:items-center sm:justify-between"
@@ -1010,7 +1176,7 @@ export default function Dashboard() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-3 shrink-0">
+                  <div className="flex items-center justify-end gap-2 shrink-0">
                     {/* Toggle Switch */}
                     <button
                       type="button"
@@ -1037,6 +1203,15 @@ export default function Dashboard() {
 
                     <button
                       type="button"
+                      onClick={() => handleStartEditTracker(tracker)}
+                      aria-label="Kuralı düzenle"
+                      className="rounded-lg border border-transparent p-1.5 text-zinc-500 hover:border-white/[0.1] hover:bg-white/[0.06] hover:text-zinc-200 transition cursor-pointer"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleDeleteTracker(tracker.id)}
                       aria-label="Kuralı sil"
                       className="rounded-lg border border-transparent p-1.5 text-zinc-500 hover:border-red-500/20 hover:bg-red-500/10 hover:text-red-400 transition cursor-pointer"
@@ -1045,7 +1220,8 @@ export default function Dashboard() {
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </section>

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import random
@@ -137,27 +138,58 @@ def scrape_amazon(page, keyword: str):
     return results
 
 
+def extract_last_tl_price(text: str) -> float:
+    matches = re.findall(r"(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?)\s*TL", text or "")
+    if not matches:
+        return 0.0
+    return parse_tr_price(matches[-1])
+
+
 def scrape_trendyol(page, keyword: str):
     results = []
     try:
         search_url = f"https://www.trendyol.com/sr?q={urllib.parse.quote(keyword)}&sst=PRICE_BY_ASC"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(2.0, 4.0))
-        items = page.query_selector_all("div.p-card-wrppr")[:6]
+        time.sleep(random.uniform(2.5, 4.0))
+        items = page.query_selector_all("a.product-card[href*='-p-']")[:6]
+        if not items:
+            items = page.query_selector_all("div.p-card-wrppr")[:6]
         for item in items:
-            title_el = item.query_selector("span.prdct-desc-cntnr-name")
-            brand_el = item.query_selector("span.prdct-desc-cntnr-ttl")
-            price_el = item.query_selector("div.prc-box-dscntd") or item.query_selector("div.prc-box-orgnl")
-            link_el = item.query_selector("a")
-            if title_el and price_el and link_el:
+            href = item.get_attribute("href")
+            if not href:
+                link_el = item.query_selector("a")
+                href = link_el.get_attribute("href") if link_el else ""
+            raw_text = item.inner_text()
+            price_el = (
+                item.query_selector("div.price-item")
+                or item.query_selector("div.prc-box-dscntd")
+                or item.query_selector("div.prc-box-orgnl")
+            )
+            price = parse_tr_price(price_el.inner_text()) if price_el else extract_last_tl_price(raw_text)
+            if price == 0:
+                price = extract_last_tl_price(raw_text)
+
+            title_el = (
+                item.query_selector("span.prdct-desc-cntnr-name")
+                or item.query_selector("h3")
+                or item.query_selector("[class*='product-name']")
+            )
+            if title_el:
+                brand_el = item.query_selector("span.prdct-desc-cntnr-ttl")
                 brand = brand_el.inner_text().strip() if brand_el else ""
                 title = f"{brand} {title_el.inner_text().strip()}".strip()
-                price = parse_tr_price(price_el.inner_text())
-                href = link_el.get_attribute("href") or ""
-                clean_href = href.split("?")[0]
-                full_url = normalize_url("https://www.trendyol.com", clean_href)
-                if title and price > 0 and full_url:
-                    results.append({"title": title, "price": price, "url": full_url, "source": "Trendyol"})
+            else:
+                lines = [
+                    ln.strip()
+                    for ln in raw_text.splitlines()
+                    if ln.strip() and "TL" not in ln and not ln.strip().isdigit() and len(ln.strip()) > 12
+                ]
+                title = lines[0] if lines else ""
+
+            clean_href = (href or "").split("?")[0]
+            full_url = normalize_url("https://www.trendyol.com", clean_href)
+            if title and price > 0 and full_url:
+                results.append({"title": title, "price": price, "url": full_url, "source": "Trendyol"})
     except Exception as e:
         print(f"Trendyol hatası ({keyword}): {e}")
     return results
@@ -193,21 +225,39 @@ def scrape_n11(page, keyword: str):
         search_url = f"https://www.n11.com/arama?q={urllib.parse.quote(keyword)}&srt=PRICE_LOW"
         page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
         time.sleep(random.uniform(2.0, 4.0))
-        items = page.query_selector_all("li.column div.pro")[:6]
+        items = page.query_selector_all("a.product-item[href*='/urun/']")[:6]
         if not items:
-            items = page.query_selector_all("ul.list-ul > li")[:6]
+            items = page.query_selector_all("li.column div.pro")[:6]
         for item in items:
-            title_el = item.query_selector("h3.productName") or item.query_selector("h3")
-            price_el = item.query_selector(".newPrice ins") or item.query_selector("span.newPrice") or item.query_selector(".priceContainer ins")
-            link_el = item.query_selector("a.plink") or item.query_selector("a")
-            if title_el and price_el and link_el:
+            href = item.get_attribute("href")
+            if not href:
+                link_el = item.query_selector("a.plink") or item.query_selector("a")
+                href = link_el.get_attribute("href") if link_el else ""
+            raw_text = item.inner_text()
+            price_el = (
+                item.query_selector(".newPrice ins")
+                or item.query_selector("span.newPrice")
+                or item.query_selector(".priceContainer ins")
+            )
+            price = parse_tr_price(price_el.inner_text()) if price_el else extract_last_tl_price(raw_text)
+            if price == 0:
+                price = extract_last_tl_price(raw_text)
+
+            title_el = item.query_selector("h3.productName") or item.query_selector(".productName")
+            if title_el and "TL" not in title_el.inner_text():
                 title = title_el.inner_text().strip()
-                price = parse_tr_price(price_el.inner_text())
-                href = link_el.get_attribute("href") or ""
-                clean_href = href.split("?")[0]
-                full_url = normalize_url("https://www.n11.com", clean_href)
-                if title and price > 0 and full_url:
-                    results.append({"title": title, "price": price, "url": full_url, "source": "N11"})
+            else:
+                lines = [
+                    ln.strip()
+                    for ln in raw_text.splitlines()
+                    if ln.strip() and "TL" not in ln and "KARGO" not in ln.upper() and len(ln.strip()) > 8
+                ]
+                title = lines[0] if lines else (item.get_attribute("title") or "").strip()
+
+            clean_href = (href or "").split("?")[0]
+            full_url = normalize_url("https://www.n11.com", clean_href)
+            if title and price > 0 and full_url:
+                results.append({"title": title, "price": price, "url": full_url, "source": "N11"})
     except Exception as e:
         print(f"N11 hatası ({keyword}): {e}")
     return results
