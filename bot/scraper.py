@@ -3,6 +3,7 @@ import re
 import json
 import time
 import random
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -257,6 +258,33 @@ def has_importer_warranty(text: str) -> bool:
         if not following_text.startswith(("değil", "degil", "yok", "olmayan")):
             return True
     return False
+
+
+def normalized_terms(text: str) -> set[str]:
+    normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return set(re.findall(r"[a-z0-9]+", normalized.casefold()))
+
+
+def matches_tracker_keyword(keyword: str, item: dict) -> bool:
+    required_terms = normalized_terms(keyword)
+    if not required_terms:
+        return True
+
+    title = item.get("title", "")
+    description = item.get("description", "")
+    listing_terms = normalized_terms(f"{title} {description}")
+    normalized_listing = unicodedata.normalize(
+        "NFKD", f"{title} {description}"
+    ).encode("ascii", "ignore").decode("ascii").casefold()
+    compact_listing = "".join(re.findall(r"[a-z0-9]+", normalized_listing))
+    return all(
+        term in listing_terms
+        or (
+            any(character.isdigit() for character in term)
+            and term in compact_listing
+        )
+        for term in required_terms
+    )
 
 
 _DA_AMOUNT = r"\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[,.]\d{1,2})?"
@@ -686,6 +714,17 @@ def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
             ),
         }
     except Exception as e:
+        error_text = str(e)
+        if (
+            getattr(e, "status_code", None) == 429
+            or getattr(e, "code", None) == 429
+            or "RESOURCE_EXHAUSTED" in error_text
+            or "429" in error_text
+        ):
+            print("Gemini API kotası aşıldı (429); güvenli doğrulama yapılamadığı için tarama durduruldu.")
+            raise RuntimeError(
+                "Gemini API kotası yetersiz. GEMINI_API_KEY için kullanılabilir kota veya faturalandırma etkinleştirin."
+            ) from None
         print(f"Gemini doğrulama hatası: {e}")
         return {
             "is_valid": False,
@@ -783,6 +822,15 @@ def main():
                     print(f"[{kw}] {src}: {len(found_items)} ürün bulundu")
                     candidates.extend(found_items)
 
+            raw_candidate_count = len(candidates)
+            candidates = [
+                item for item in candidates
+                if matches_tracker_keyword(kw, item)
+            ]
+            print(
+                f"[{kw}] Ürün eşleşmesi: {len(candidates)}/{raw_candidate_count} aday"
+            )
+
             # En ucuz fiyatlı ürünleri öne al (spam yerine en iyi fırsatları seç)
             candidates.sort(key=lambda x: (x["price"] <= 0, x["price"]))
             sent_count = 0
@@ -797,6 +845,14 @@ def main():
                         f"{item.get('title', '')} {item.get('description', '')} "
                         f"{item.get('listing_details', '')}"
                     )
+
+                if (
+                    max_price is not None
+                    and item.get("price", 0) > 0
+                    and item["price"] > float(max_price)
+                ):
+                    print(f"[{kw}] Aday elendi ({item.get('title', '')}): maksimum fiyat sınırı aşıldı")
+                    continue
 
                 exists = (
                     supabase.table("found_deals")
