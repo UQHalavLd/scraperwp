@@ -19,6 +19,8 @@ GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 GREEN_ID = os.environ["GREEN_ID"]
 GREEN_TOKEN = os.environ["GREEN_TOKEN"]
 
+MAX_NOTIFICATIONS_PER_TRACKER = 2  # Aynı kural için tek seferde en fazla 2 bildirim (spam önleme)
+
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -86,12 +88,20 @@ def scrape_akakce(page, keyword: str):
             title_el = item.query_selector("h3.pn_v8") or item.query_selector("h3")
             price_el = item.query_selector("span.pt_v8") or item.query_selector("span[class*='pt_']")
             link_el = item.query_selector("a.pw_v8") or item.query_selector("a")
+            seller_el = item.query_selector("span.v_v8") or item.query_selector("span[class*='v_']")
             if title_el and price_el and link_el:
                 title = title_el.inner_text().strip()
                 price = parse_tr_price(price_el.inner_text())
+                seller = seller_el.inner_text().strip() if seller_el else "Akakçe Satıcısı"
                 full_url = normalize_url("https://www.akakce.com", link_el.get_attribute("href"))
                 if title and price > 0 and full_url:
-                    results.append({"title": title, "price": price, "url": full_url, "source": "Akakçe"})
+                    results.append({
+                        "title": title,
+                        "price": price,
+                        "url": full_url,
+                        "source": "Akakçe",
+                        "seller": seller,
+                    })
     except Exception as e:
         print(f"Akakçe hatası ({keyword}): {e}")
     return results
@@ -344,20 +354,29 @@ def scrape_n11(page, keyword: str):
 
 
 def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
+    seller_info = item.get("seller") or item.get("source") or "Bilinmiyor"
     prompt = f"""
     Kullanıcı şu ürünü arıyor: "{keyword}" (Maksimum bütçe: {max_price if max_price else 'Belirtilmedi'} TL).
     Bulunan ilan:
     - Başlık: {item['title']}
     - Fiyat: {item['price']} TL
     - Kaynak: {item['source']}
+    - Satıcı / Mağaza Bilgisi: {seller_info}
 
     Görevin:
-    1. Kullanıcı telefon/cihaz veya ana ürün arıyorsa ama bulunan ürün kılıf, ekran koruyucu, şarj kablosu, boş kutu veya yedek parça ise REDDET.
-    2. Maksimum bütçe belirtilmişse ve fiyat (0 hariç) bütçenin üzerindeyse REDDET.
-    3. Gerçekten ilgili bir ürün/fırsat ise ONAYLA ve kısa bir Türkçe yorum yaz.
+    1. Ürün Uygunluğu: Kullanıcı ana ürün arıyorsa ama bulunan ilan kılıf, ekran koruyucu, şarj kablosu, boş kutu, aksesuar veya yedek parça ise REDDET (is_valid: false).
+    2. Bütçe: Maksimum bütçe belirtilmişse ve fiyat (0 hariç) bütçenin üzerindeyse REDDET (is_valid: false).
+    3. Satıcı Güvenilirliği: Satıcıyı analiz et (Amazon, Hepsiburada, Trendyol, MediaMarkt, Teknosa, Vatan, yetkili satıcı veya çoklu güvenilir mağaza ise güvenilir say; şüpheli veya alakasız görünüyorsa is_trusted_seller: false ve is_valid: false yap).
+    4. İndirim / Fiyat Analizi: Fiyatın güncel piyasa koşullarına göre gerçek bir fırsat olup olmadığını ve yakın zamanda indirim/kampanya beklenip beklenmediğini kısaca değerlendir.
 
     Sadece şu JSON formatında yanıt ver:
-    {{"is_valid": true/false, "reason": "kısa açıklama"}}
+    {{
+      "is_valid": true,
+      "is_trusted_seller": true,
+      "seller": "Satıcı veya mağaza adı",
+      "discount_outlook": "Yakın zamanda indirim beklenip beklenmediğine dair 1 cümlelik analiz",
+      "reason": "Kısa Türkçe fırsat özeti"
+    }}
     """
     try:
         response = ai_client.models.generate_content(
@@ -368,7 +387,7 @@ def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
         return json.loads(clean_json)
     except Exception as e:
         print(f"Gemini doğrulama hatası: {e}")
-        return {"is_valid": False, "reason": "AI hatası"}
+        return {"is_valid": False, "is_trusted_seller": False, "reason": "AI hatası"}
 
 
 def main():
@@ -459,7 +478,14 @@ def main():
                     print(f"[{kw}] {src}: {len(found_items)} ürün bulundu")
                     candidates.extend(found_items)
 
+            # En ucuz fiyatlı ürünleri öne al (spam yerine en iyi fırsatları seç)
+            candidates.sort(key=lambda x: (x["price"] <= 0, x["price"]))
+            sent_count = 0
+
             for item in candidates:
+                if sent_count >= MAX_NOTIFICATIONS_PER_TRACKER:
+                    break
+
                 if max_price and item["price"] > 0 and item["price"] > float(max_price):
                     continue
 
@@ -474,14 +500,19 @@ def main():
                     continue
 
                 ai_check = verify_with_gemini(kw, max_price, item)
-                if ai_check.get("is_valid"):
+                if ai_check.get("is_valid") and ai_check.get("is_trusted_seller", True):
+                    seller_name = ai_check.get("seller") or item.get("seller") or item["source"]
+                    outlook = ai_check.get("discount_outlook") or ""
+                    reason = ai_check.get("reason") or ""
+                    combined_reason = f"Satıcı: {seller_name} | {outlook} — {reason}".strip(" —|")
+
                     supabase.table("found_deals").insert({
                         "tracker_id": t["id"],
                         "user_id": t.get("user_id"),
                         "title": item["title"],
                         "price": item["price"],
                         "product_url": item["url"],
-                        "ai_reason": ai_check.get("reason", ""),
+                        "ai_reason": combined_reason,
                     }).execute()
 
                     price_str = f"{item['price']:,.0f} TL" if item["price"] > 0 else "Forum Konusu"
@@ -491,10 +522,13 @@ def main():
                         f"📦 *Ürün:* {item['title']}\n"
                         f"💰 *Fiyat:* {price_str}\n"
                         f"🏪 *Kaynak:* {item['source']}\n"
-                        f"🤖 *AI Notu:* {ai_check.get('reason')}\n\n"
+                        f"🛡️ *Satıcı:* {seller_name} (Güvenilir)\n"
+                        f"📉 *İndirim Analizi:* {outlook}\n"
+                        f"🤖 *AI Notu:* {reason}\n\n"
                         f"👉 {item['url']}"
                     )
                     send_whatsapp(wa_phone, msg)
+                    sent_count += 1
 
             try:
                 supabase.table("trackers").update({"last_run_at": now.isoformat()}).eq("id", t["id"]).execute()
