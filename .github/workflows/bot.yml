@@ -2,7 +2,7 @@ name: Indirim Avcisi Botu
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
           python-version: '3.11'
       - name: Paketleri Kur
         run: |
-          pip install -r requirements.txt
+          pip install -r bot/requirements.txt
           playwright install chromium
       - name: Botu Calistir
         env:
@@ -24,4 +24,4 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GREEN_ID: ${{ secrets.GREEN_ID }}
           GREEN_TOKEN: ${{ secrets.GREEN_TOKEN }}
-        run: python scraper.py
+        run: python bot/scraper.py
