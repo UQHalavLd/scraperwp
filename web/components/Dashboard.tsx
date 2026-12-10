@@ -39,7 +39,14 @@ const SOURCE_LABELS: Record<DealSource, string> = {
   hepsiburada: "Hepsiburada",
 };
 
-const INTERVAL_OPTIONS: CheckInterval[] = [15, 30, 60];
+const INTERVAL_OPTIONS: CheckInterval[] = [5, 15, 30, 60];
+const AUTO_REFRESH_SECONDS = 300; // 5 dakika
+
+function formatCountdown(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
 
 function formatPriceTRY(value: number): string {
   return new Intl.NumberFormat("tr-TR", {
@@ -99,12 +106,15 @@ export default function Dashboard() {
     "donanimarsivi",
   ]);
   const [maxPrice, setMaxPrice] = useState("");
-  const [checkInterval, setCheckInterval] = useState<CheckInterval>(15);
+  const [checkInterval, setCheckInterval] = useState<CheckInterval>(5);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [savingTracker, setSavingTracker] = useState(false);
 
   // 3) Tracker List Filter State
   const [trackerFilter, setTrackerFilter] = useState<"all" | "active" | "paused">("all");
+  const [profileFilter, setProfileFilter] = useState<string>("all");
   const [trackerSearch, setTrackerSearch] = useState("");
+  const [nextRefreshSeconds, setNextRefreshSeconds] = useState(AUTO_REFRESH_SECONDS);
 
   const showToast = useCallback(
     (type: "success" | "error", message: string) => {
@@ -146,9 +156,15 @@ export default function Dashboard() {
         dealsJson.configured !== false;
       setSupabaseConfigured(configured);
 
-      if (Array.isArray(profilesJson.data)) setProfiles(profilesJson.data);
+      if (Array.isArray(profilesJson.data)) {
+        setProfiles(profilesJson.data);
+        setSelectedProfileId((prev) =>
+          prev || (profilesJson.data[0]?.id ?? "")
+        );
+      }
       if (Array.isArray(trackersJson.data)) setTrackers(trackersJson.data);
       if (Array.isArray(dealsJson.data)) setDeals(dealsJson.data);
+      setNextRefreshSeconds(AUTO_REFRESH_SECONDS);
 
       const firstError =
         profilesJson.error || trackersJson.error || dealsJson.error;
@@ -165,6 +181,20 @@ export default function Dashboard() {
 
   useEffect(() => {
     fetchAllData(false);
+  }, [fetchAllData]);
+
+  // 5 dakikada bir otomatik yenileme ve geri sayım
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNextRefreshSeconds((prev) => {
+        if (prev <= 1) {
+          fetchAllData(false);
+          return AUTO_REFRESH_SECONDS;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
   }, [fetchAllData]);
 
   // 1) Add WhatsApp Phone
@@ -283,6 +313,7 @@ export default function Dashboard() {
           sources: selectedSources,
           max_price: parsedPrice,
           interval_minutes: checkInterval,
+          user_id: selectedProfileId || undefined,
         }),
       });
       const json = await res.json();
@@ -368,10 +399,29 @@ export default function Dashboard() {
     [trackers]
   );
 
+  const profilePhoneMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of profiles) {
+      map.set(p.id, p.whatsapp_phone);
+    }
+    return map;
+  }, [profiles]);
+
+  const trackerCountByProfile = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of trackers) {
+      if (t.user_id) {
+        counts.set(t.user_id, (counts.get(t.user_id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [trackers]);
+
   const filteredTrackers = useMemo(() => {
     return trackers.filter((t) => {
       if (trackerFilter === "active" && !t.is_active) return false;
       if (trackerFilter === "paused" && t.is_active) return false;
+      if (profileFilter !== "all" && t.user_id !== profileFilter) return false;
       if (
         trackerSearch.trim() &&
         !t.keyword.toLowerCase().includes(trackerSearch.trim().toLowerCase())
@@ -380,7 +430,7 @@ export default function Dashboard() {
       }
       return true;
     });
-  }, [trackers, trackerFilter, trackerSearch]);
+  }, [trackers, trackerFilter, profileFilter, trackerSearch]);
 
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100">
@@ -413,6 +463,10 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-2">
+            <span className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[11px] font-mono text-zinc-400">
+              <Clock className="h-3 w-3 text-indigo-400" />
+              Oto-yenileme: {formatCountdown(nextRefreshSeconds)}
+            </span>
             <button
               type="button"
               onClick={() => fetchAllData(true)}
@@ -614,12 +668,30 @@ export default function Dashboard() {
                         </div>
                       ) : (
                         <>
-                          <div className="flex items-center gap-2.5">
-                            <span className="h-2 w-2 rounded-full bg-emerald-400/80" />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProfileFilter((prev) =>
+                                prev === profile.id ? "all" : profile.id
+                              )
+                            }
+                            className="flex items-center gap-2.5 text-left cursor-pointer"
+                            title="Bu numaraya ait kuralları filtrele"
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                profileFilter === profile.id
+                                  ? "bg-indigo-400 shadow-[0_0_8px_rgba(129,140,248,0.7)]"
+                                  : "bg-emerald-400/80"
+                              }`}
+                            />
                             <span className="text-sm font-mono text-zinc-200">
                               +{profile.whatsapp_phone}
                             </span>
-                          </div>
+                            <span className="rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
+                              {trackerCountByProfile.get(profile.id) ?? 0} kural
+                            </span>
+                          </button>
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
@@ -739,7 +811,7 @@ export default function Dashboard() {
                   <span className="block text-xs font-medium text-zinc-300">
                     Kontrol Sıklığı
                   </span>
-                  <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-white/[0.08] bg-[#09090b] p-1">
+                  <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-white/[0.08] bg-[#09090b] p-1">
                     {INTERVAL_OPTIONS.map((mins) => {
                       const active = checkInterval === mins;
                       return (
@@ -760,6 +832,39 @@ export default function Dashboard() {
                     })}
                   </div>
                 </div>
+              </div>
+
+              {/* Numaraya Özel Bildirim Seçimi */}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-zinc-300">
+                  Bildirim Gönderilecek WhatsApp Numarası
+                </span>
+                {profiles.length === 0 ? (
+                  <p className="text-xs text-amber-300/80">
+                    Önce sol taraftan en az bir WhatsApp numarası ekleyin.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {profiles.map((p) => {
+                      const active = selectedProfileId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSelectedProfileId(p.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-mono transition cursor-pointer ${
+                            active
+                              ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                              : "border-white/[0.08] bg-[#09090b] text-zinc-400 hover:border-white/[0.16] hover:text-zinc-200"
+                          }`}
+                        >
+                          <MessageCircle className="h-3 w-3" />
+                          +{p.whatsapp_phone}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end pt-1">
@@ -796,9 +901,25 @@ export default function Dashboard() {
                   value={trackerSearch}
                   onChange={(e) => setTrackerSearch(e.target.value)}
                   placeholder="Kural ara..."
-                  className="w-44 rounded-lg border border-white/[0.08] bg-[#09090b] pl-8 pr-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                  className="w-40 rounded-lg border border-white/[0.08] bg-[#09090b] pl-8 pr-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
                 />
               </div>
+
+              {profiles.length > 0 && (
+                <select
+                  value={profileFilter}
+                  onChange={(e) => setProfileFilter(e.target.value)}
+                  aria-label="Numaraya göre filtrele"
+                  className="rounded-lg border border-white/[0.08] bg-[#09090b] px-2.5 py-1.5 text-xs font-mono text-zinc-300 focus:border-indigo-500/50 focus:outline-none cursor-pointer"
+                >
+                  <option value="all">Tüm Numaralar</option>
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      +{p.whatsapp_phone}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <div className="flex rounded-lg border border-white/[0.08] bg-[#09090b] p-0.5 text-xs">
                 {(
@@ -870,10 +991,19 @@ export default function Dashboard() {
                           ))}
                         </div>
                       </div>
-                      <div className="mt-1 flex items-center gap-3 text-xs text-zinc-500 font-mono">
+                      <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-zinc-500 font-mono">
                         <span>Maks: {formatPriceTRY(tracker.max_price)}</span>
                         <span>•</span>
                         <span>Her {tracker.interval_minutes} dk</span>
+                        {tracker.user_id && profilePhoneMap.get(tracker.user_id) && (
+                          <>
+                            <span>•</span>
+                            <span className="inline-flex items-center gap-1 text-emerald-400/90">
+                              <MessageCircle className="h-3 w-3" />
+                              +{profilePhoneMap.get(tracker.user_id)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

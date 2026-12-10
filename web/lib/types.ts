@@ -5,7 +5,7 @@ export type DealSource =
   | "trendyol"
   | "hepsiburada";
 
-export type CheckInterval = 15 | 30 | 60;
+export type CheckInterval = 5 | 15 | 30 | 60;
 
 export interface Profile {
   id: string;
@@ -15,6 +15,7 @@ export interface Profile {
 
 export interface Tracker {
   id: string;
+  user_id?: string | null;
   keyword: string;
   sources: DealSource[];
   max_price: number;

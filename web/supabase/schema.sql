@@ -13,7 +13,7 @@ create table if not exists public.trackers (
   keyword text not null,
   sources text[] not null default array['akakce']::text[],
   max_price numeric not null,
-  interval_minutes integer not null default 30 check (interval_minutes in (15, 30, 60)),
+  interval_minutes integer not null default 5 check (interval_minutes in (5, 15, 30, 60)),
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );

@@ -12,7 +12,7 @@ const ALLOWED_SOURCES: DealSource[] = [
   "trendyol",
   "hepsiburada",
 ];
-const ALLOWED_INTERVALS: CheckInterval[] = [15, 30, 60];
+const ALLOWED_INTERVALS: CheckInterval[] = [5, 15, 30, 60];
 
 export async function GET() {
   if (!(await isAuthenticated())) {
@@ -87,20 +87,27 @@ export async function POST(request: NextRequest) {
 
     if (!ALLOWED_INTERVALS.includes(intervalMinutes)) {
       return NextResponse.json(
-        { error: "Kontrol sıklığı 15, 30 veya 60 dakika olmalıdır." },
+        { error: "Kontrol sıklığı 5, 15, 30 veya 60 dakika olmalıdır." },
         { status: 400 }
       );
     }
 
-    const supabase = await createClient();
-    const { data: existingProfile } = await supabase
-      .from("profiles")
-      .select("id")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const requestedUserId =
+      typeof body?.user_id === "string" && body.user_id.trim()
+        ? body.user_id.trim()
+        : null;
 
-    const userId = existingProfile?.id ?? randomUUID();
+    const supabase = await createClient();
+    let userId = requestedUserId;
+    if (!userId) {
+      const { data: existingProfile } = await supabase
+        .from("profiles")
+        .select("id")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      userId = existingProfile?.id ?? randomUUID();
+    }
 
     const { data, error } = await supabase
       .from("trackers")
