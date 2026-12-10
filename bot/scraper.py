@@ -231,7 +231,7 @@ def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
     """
     try:
         response = ai_client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
         )
         clean_json = response.text.replace("```json", "").replace("```", "").strip()
