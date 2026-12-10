@@ -1,5 +1,4 @@
 playwright
-playwright-stealth
 supabase
 google-genai
 requests
