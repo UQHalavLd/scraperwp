@@ -21,9 +21,20 @@ import {
 } from "lucide-react";
 import type { CheckInterval, DealSource, FoundDeal, Profile, Tracker } from "@/lib/types";
 
+const SOURCE_OPTIONS: DealSource[] = [
+  "akakce",
+  "donanimarsivi",
+  "amazon",
+  "trendyol",
+  "hepsiburada",
+];
+
 const SOURCE_LABELS: Record<DealSource, string> = {
   akakce: "Akakçe",
   donanimarsivi: "Donanım Arşivi",
+  amazon: "Amazon TR",
+  trendyol: "Trendyol",
+  hepsiburada: "Hepsiburada",
 };
 
 const INTERVAL_OPTIONS: CheckInterval[] = [15, 30, 60];
@@ -50,8 +61,9 @@ function formatRelativeDate(iso?: string): string {
 
 function formatSourceBadge(source?: string | null): string {
   if (!source) return "Kaynak";
-  if (source === "akakce") return "Akakçe";
-  if (source === "donanimarsivi") return "Donanım Arşivi";
+  if (source in SOURCE_LABELS) {
+    return SOURCE_LABELS[source as DealSource];
+  }
   return source;
 }
 
@@ -470,13 +482,15 @@ export default function Dashboard() {
               <span>Kaynaklar</span>
               <Bell className="h-3.5 w-3.5 text-zinc-400" />
             </div>
-            <div className="mt-2.5 flex items-center gap-1.5">
-              <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-zinc-300">
-                Akakçe
-              </span>
-              <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-zinc-300">
-                Donanım Arşivi
-              </span>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {SOURCE_OPTIONS.map((src) => (
+                <span
+                  key={src}
+                  className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-zinc-300"
+                >
+                  {SOURCE_LABELS[src]}
+                </span>
+              ))}
             </div>
           </div>
         </section>
@@ -608,7 +622,7 @@ export default function Dashboard() {
                     Kaynaklar
                   </span>
                   <div className="flex flex-wrap gap-2">
-                    {(["akakce", "donanimarsivi"] as DealSource[]).map((src) => {
+                    {SOURCE_OPTIONS.map((src) => {
                       const active = selectedSources.includes(src);
                       return (
                         <button

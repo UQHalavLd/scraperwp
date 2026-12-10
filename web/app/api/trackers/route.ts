@@ -4,7 +4,13 @@ import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 import type { CheckInterval, DealSource } from "@/lib/types";
 
-const ALLOWED_SOURCES: DealSource[] = ["akakce", "donanimarsivi"];
+const ALLOWED_SOURCES: DealSource[] = [
+  "akakce",
+  "donanimarsivi",
+  "amazon",
+  "trendyol",
+  "hepsiburada",
+];
 const ALLOWED_INTERVALS: CheckInterval[] = [15, 30, 60];
 
 export async function GET() {
@@ -64,7 +70,7 @@ export async function POST(request: NextRequest) {
 
     if (sources.length === 0) {
       return NextResponse.json(
-        { error: "En az bir kaynak seçmelisiniz (Akakçe veya Donanım Arşivi)." },
+        { error: "En az bir kaynak seçmelisiniz." },
         { status: 400 }
       );
     }

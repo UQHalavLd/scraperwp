@@ -1,4 +1,9 @@
-export type DealSource = "akakce" | "donanimarsivi";
+export type DealSource =
+  | "akakce"
+  | "donanimarsivi"
+  | "amazon"
+  | "trendyol"
+  | "hepsiburada";
 
 export type CheckInterval = 15 | 30 | 60;
 
