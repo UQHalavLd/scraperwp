@@ -119,6 +119,9 @@ export default function Dashboard() {
   const [profileFilter, setProfileFilter] = useState<string>("all");
   const [trackerSearch, setTrackerSearch] = useState("");
   const [nextRefreshSeconds, setNextRefreshSeconds] = useState(AUTO_REFRESH_SECONDS);
+  const [dealSearch, setDealSearch] = useState("");
+  const [dealSourceFilter, setDealSourceFilter] = useState("all");
+  const [deletingDeals, setDeletingDeals] = useState(false);
 
   // Tracker Inline Edit State
   const [editingTrackerId, setEditingTrackerId] = useState<string | null>(null);
@@ -402,6 +405,43 @@ export default function Dashboard() {
     }
   }
 
+  async function handleDeleteDeal(id: string) {
+    try {
+      const res = await fetch(`/api/deals/${id}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast("error", json.error || "Fırsat silinemedi.");
+        return;
+      }
+      setDeals((prev) => prev.filter((deal) => deal.id !== id));
+      showToast("success", "Fırsat silindi.");
+    } catch {
+      showToast("error", "Fırsat silinirken hata oluştu.");
+    }
+  }
+
+  async function handleDeleteAllDeals() {
+    if (!window.confirm("Kayıtlı tüm fırsatları silmek istediğinize emin misiniz?")) {
+      return;
+    }
+
+    setDeletingDeals(true);
+    try {
+      const res = await fetch("/api/deals", { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast("error", json.error || "Fırsatlar silinemedi.");
+        return;
+      }
+      setDeals([]);
+      showToast("success", "Tüm fırsatlar silindi.");
+    } catch {
+      showToast("error", "Fırsatlar silinirken hata oluştu.");
+    } finally {
+      setDeletingDeals(false);
+    }
+  }
+
   function handleStartEditTracker(tracker: Tracker) {
     setEditingTrackerId(tracker.id);
     setEditKeyword(tracker.keyword);
@@ -442,7 +482,7 @@ export default function Dashboard() {
           max_price: parsedPrice,
           sources: editSources,
           interval_minutes: editInterval,
-          user_id: editUserId || undefined,
+          user_id: editUserId || null,
         }),
       });
       const json = await res.json();
@@ -502,6 +542,19 @@ export default function Dashboard() {
       return true;
     });
   }, [trackers, trackerFilter, profileFilter, trackerSearch]);
+
+  const filteredDeals = useMemo(() => {
+    const query = dealSearch.trim().toLocaleLowerCase("tr-TR");
+    return deals.filter((deal) => {
+      if (dealSourceFilter !== "all" && deal.source !== dealSourceFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return `${deal.title ?? ""} ${deal.keyword ?? ""}`
+        .toLocaleLowerCase("tr-TR")
+        .includes(query);
+    });
+  }, [deals, dealSearch, dealSourceFilter]);
 
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100">
@@ -1230,7 +1283,7 @@ export default function Dashboard() {
 
         {/* 4) Yakalanan Fırsatlar (found_deals) */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-violet-400" />
@@ -1240,10 +1293,53 @@ export default function Dashboard() {
                 Hedef fiyatınızın altında tespit edilen fırsatlar ve AI değerlendirmeleri
               </p>
             </div>
-            <span className="text-xs font-mono text-zinc-500">
-              {deals.length} kayıt
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-mono text-zinc-500">
+                {filteredDeals.length} / {deals.length} kayıt
+              </span>
+              {deals.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleDeleteAllDeals}
+                  disabled={deletingDeals}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/20 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-500/10 disabled:opacity-50 transition cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {deletingDeals ? "Siliniyor..." : "Tümünü temizle"}
+                </button>
+              )}
+            </div>
           </div>
+
+          {deals.length > 0 && (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                <input
+                  type="search"
+                  value={dealSearch}
+                  onChange={(event) => setDealSearch(event.target.value)}
+                  placeholder="Fırsat veya anahtar kelime ara..."
+                  className="w-full rounded-lg border border-white/[0.08] bg-[#111113] py-2 pl-9 pr-3 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                />
+              </div>
+              <select
+                value={dealSourceFilter}
+                onChange={(event) => setDealSourceFilter(event.target.value)}
+                className="rounded-lg border border-white/[0.08] bg-[#111113] px-3 py-2 text-xs text-zinc-300 focus:outline-none"
+                aria-label="Fırsat kaynağına göre filtrele"
+              >
+                <option value="all">Tüm kaynaklar</option>
+                {[...new Set(deals.map((deal) => deal.source).filter(Boolean))].map(
+                  (source) => (
+                    <option key={source} value={source!}>
+                      {formatSourceBadge(source)}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+          )}
 
           {initialLoading ? (
             <div className="rounded-xl border border-white/[0.08] bg-[#111113] p-10 text-center text-xs text-zinc-500">
@@ -1259,9 +1355,13 @@ export default function Dashboard() {
                 Aktif takip kurallarınız hedef fiyatın altında ürün bulduğunda burada kart olarak listelenecektir.
               </p>
             </div>
+          ) : filteredDeals.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-white/[0.08] bg-[#111113]/60 p-8 text-center text-xs text-zinc-500">
+              Aramanızla eşleşen fırsat bulunamadı.
+            </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {deals.map((deal) => {
+              {filteredDeals.map((deal) => {
                 const dealUrl = deal.product_url || deal.url || deal.link;
                 const dealAiNote = deal.ai_reason || deal.ai_note;
                 return (
@@ -1305,23 +1405,34 @@ export default function Dashboard() {
                       )}
                     </div>
 
-                    <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between">
+                    <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2">
                       <span className="text-[11px] text-zinc-500 font-mono truncate max-w-[140px]">
                         {deal.keyword ? `#${deal.keyword}` : ""}
                       </span>
-                      {dealUrl ? (
-                        <a
-                          href={dealUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white transition"
+                      <div className="flex items-center gap-2">
+                        {dealUrl ? (
+                          <a
+                            href={dealUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white transition"
+                          >
+                            <span>Fırsata Git</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="text-xs text-zinc-600">Link yok</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDeal(deal.id)}
+                          aria-label="Fırsatı sil"
+                          title="Fırsatı sil"
+                          className="rounded-lg border border-white/[0.08] p-1.5 text-zinc-500 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-300 transition cursor-pointer"
                         >
-                          <span>Fırsata Git</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      ) : (
-                        <span className="text-xs text-zinc-600">Link yok</span>
-                      )}
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </article>
                 );
