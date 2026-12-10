@@ -1,0 +1,110 @@
+import { NextRequest, NextResponse } from "next/server";
+import { isAuthenticated } from "@/lib/auth";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { createClient } from "@/lib/supabase/server";
+import type { CheckInterval, DealSource } from "@/lib/types";
+
+const ALLOWED_SOURCES: DealSource[] = ["akakce", "donanimarsivi"];
+const ALLOWED_INTERVALS: CheckInterval[] = [15, 30, 60];
+
+export async function GET() {
+  if (!(await isAuthenticated())) {
+    return NextResponse.json({ error: "Yetkisiz erişim." }, { status: 401 });
+  }
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ configured: false, data: [] });
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("trackers")
+    .select("*")
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    return NextResponse.json(
+      { configured: true, error: error.message },
+      { status: 500 }
+    );
+  }
+
+  return NextResponse.json({ configured: true, data: data ?? [] });
+}
+
+export async function POST(request: NextRequest) {
+  if (!(await isAuthenticated())) {
+    return NextResponse.json({ error: "Yetkisiz erişim." }, { status: 401 });
+  }
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json(
+      { configured: false, error: "Supabase bağlantısı yapılandırılmamış." },
+      { status: 503 }
+    );
+  }
+
+  try {
+    const body = await request.json();
+    const keyword =
+      typeof body?.keyword === "string" ? body.keyword.trim() : "";
+    const sourcesRaw = Array.isArray(body?.sources) ? body.sources : [];
+    const sources = sourcesRaw.filter((s: unknown): s is DealSource =>
+      ALLOWED_SOURCES.includes(s as DealSource)
+    );
+    const maxPrice = Number(body?.max_price);
+    const checkInterval = Number(body?.check_interval) as CheckInterval;
+
+    if (!keyword) {
+      return NextResponse.json(
+        { error: "Ürün veya anahtar kelime zorunludur." },
+        { status: 400 }
+      );
+    }
+
+    if (sources.length === 0) {
+      return NextResponse.json(
+        { error: "En az bir kaynak seçmelisiniz (Akakçe veya Donanım Arşivi)." },
+        { status: 400 }
+      );
+    }
+
+    if (!Number.isFinite(maxPrice) || maxPrice <= 0) {
+      return NextResponse.json(
+        { error: "Geçerli bir maksimum fiyat girin." },
+        { status: 400 }
+      );
+    }
+
+    if (!ALLOWED_INTERVALS.includes(checkInterval)) {
+      return NextResponse.json(
+        { error: "Kontrol sıklığı 15, 30 veya 60 dakika olmalıdır." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("trackers")
+      .insert({
+        keyword,
+        sources,
+        max_price: maxPrice,
+        check_interval: checkInterval,
+        is_active: true,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ data }, { status: 201 });
+  } catch {
+    return NextResponse.json(
+      { error: "Geçersiz istek gövdesi." },
+      { status: 400 }
+    );
+  }
+}

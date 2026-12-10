@@ -1,0 +1,32 @@
+export type DealSource = "akakce" | "donanimarsivi";
+
+export type CheckInterval = 15 | 30 | 60;
+
+export interface Profile {
+  id: string;
+  whatsapp_phone: string;
+  created_at?: string;
+}
+
+export interface Tracker {
+  id: string;
+  keyword: string;
+  sources: DealSource[];
+  max_price: number;
+  check_interval: CheckInterval;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface FoundDeal {
+  id: string;
+  tracker_id?: string | null;
+  title?: string | null;
+  keyword?: string | null;
+  price: number;
+  ai_note?: string | null;
+  url?: string | null;
+  link?: string | null;
+  source?: string | null;
+  created_at?: string;
+}
