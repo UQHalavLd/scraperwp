@@ -1,0 +1,6 @@
+playwright
+curl-cffi
+supabase
+google-genai
+requests
+beautifulsoup4
