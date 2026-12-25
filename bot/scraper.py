@@ -7,7 +7,7 @@ import random
 import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import requests
 from curl_cffi import requests as cffi_requests
@@ -256,6 +256,33 @@ IMPORTER_WARRANTY_RE = re.compile(
 )
 
 
+_TR_TZ = timezone(timedelta(hours=3))
+
+
+def format_tr_datetime(iso_str: str | None) -> str:
+    """ISO zaman damgasını Türkiye saatiyle (UTC+3) ve göreli süreyle biçimlendirir."""
+    now_tr = datetime.now(_TR_TZ)
+    if iso_str:
+        try:
+            dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            dt_tr = dt.astimezone(_TR_TZ)
+            diff_sec = max(0, (now_tr - dt_tr).total_seconds())
+            if diff_sec < 120:
+                rel = "az önce"
+            elif diff_sec < 3600:
+                rel = f"{int(diff_sec // 60)} dk önce"
+            elif diff_sec < 86400:
+                rel = f"{int(diff_sec // 3600)} saat önce"
+            else:
+                rel = f"{int(diff_sec // 86400)} gün önce"
+            return f"{dt_tr.strftime('%d.%m.%Y %H:%M')} _({rel})_"
+        except Exception:
+            pass
+    return now_tr.strftime("%d.%m.%Y %H:%M")
+
+
 def format_deal_whatsapp_message(
     kw: str,
     title: str,
@@ -267,8 +294,32 @@ def format_deal_whatsapp_message(
     source: str,
     short_summary: str,
     url: str,
+    is_forum_deal: bool = False,
+    published_at: str | None = None,
 ) -> str:
     price_str = f"{price:,.0f} TL" if price > 0 else "Kampanya / Forum Fırsatı"
+    summary_clean = (short_summary or "").strip()
+    is_boilerplate = (
+        not summary_clean
+        or "öne çıkan güncel kampanya fırsatı" in summary_clean.casefold()
+        or "donanım arşivi forum" in summary_clean.casefold()
+        or "donanımhaber forum" in summary_clean.casefold()
+    )
+    summary_block = f"\n> {summary_clean}\n" if not is_boilerplate else ""
+
+    if is_forum_deal:
+        published_str = format_tr_datetime(published_at)
+        return (
+            f"🔥 *FIRSAT YAKALANDI* · _{kw}_\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📦 *{title}*\n\n"
+            f"💰 *Fiyat:* {price_str}\n"
+            f"🌐 *Kaynak:* {source}\n"
+            f"🕒 *Paylaşım:* {published_str}\n"
+            f"{summary_block}\n"
+            f"🔗 *Konuya Git:* {url}"
+        )
+
     budget_badge = ""
     if max_price is not None and price > 0 and price < float(max_price):
         pct = ((float(max_price) - price) / float(max_price)) * 100
@@ -280,6 +331,7 @@ def format_deal_whatsapp_message(
         trust_badge = "👍 Güvenilir"
     else:
         trust_badge = "🛡️ Onaylı"
+    checked_str = format_tr_datetime(published_at)
     return (
         f"🔥 *FIRSAT YAKALANDI* · _{kw}_\n"
         f"━━━━━━━━━━━━━━━━━━\n"
@@ -287,18 +339,27 @@ def format_deal_whatsapp_message(
         f"💰 *Fiyat:* {price_str}{budget_badge}\n"
         f"🏪 *Satıcı:* {seller_name} · {trust_badge} ({reputation_score}/100)\n"
         f"🛡️ *Garanti:* {warranty_short}\n"
-        f"🌐 *Kaynak:* {source}\n\n"
-        f"> {short_summary}\n\n"
+        f"🌐 *Kaynak:* {source}\n"
+        f"🕒 *Kontrol:* {checked_str}\n"
+        f"{summary_block}\n"
         f"🔗 *Ürüne Git:* {url}"
     )
 
 
-def format_forum_whatsapp_message(source: str, title: str, price_str: str, url: str) -> str:
+def format_forum_whatsapp_message(
+    source: str,
+    title: str,
+    price_str: str,
+    url: str,
+    published_at: str | None = None,
+) -> str:
+    published_str = format_tr_datetime(published_at)
     return (
         f"⚡ *YENİ FORUM FIRSATI* · _{source}_\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"📦 *{title}*\n\n"
         f"💰 *Fiyat:* {price_str}\n"
+        f"🕒 *Paylaşım:* {published_str}\n"
         f"🔗 *Konuya Git:* {url}"
     )
 
@@ -321,7 +382,7 @@ def normalize_forum_thread_url(url: str) -> str:
 
 
 def is_non_deal_or_expired_forum_item(item: dict) -> bool:
-    """Süresi dolmuş veya fırsat dışı (Yardım/Soru/Öneri) forum konularını eler."""
+    """Süresi dolmuş, fırsat dışı (Yardım/Soru/Öneri) veya çok sayfalı yanıt (Sayfa N) forum konularını eler."""
     source = (item.get("source") or "").strip()
     if source not in FORUM_HOSTS:
         return False
@@ -330,7 +391,12 @@ def is_non_deal_or_expired_forum_item(item: dict) -> bool:
         return True
     if title_raw.startswith("❌"):
         return True
+    raw_url = (item.get("url") or "").strip()
+    if raw_url and re.search(r"/page-\d+(?:/|$|\?)", raw_url, re.IGNORECASE):
+        return True
     title_norm = _normalize_tr_ascii(title_raw)
+    if re.search(r"(?:[|–-]\s*sayfa\s+\d+|\bsayfa\s+[2-9]\d*\b)", title_norm):
+        return True
     expired_phrases = (
         "indirim bitti",
         "firsat bitti",
@@ -1144,6 +1210,11 @@ ACCESSORY_TITLE_PHRASES = (
     "kol dirsek",
     "dirsek destegi",
     "kol destegi",
+    "oturma seti",
+    "bel destek",
+    "bel destegi",
+    "kol dayama",
+    "destek seti",
 )
 ACCESSORY_TITLE_WORDS = {
     "kilif", "kilifi", "silikon", "kapak", "koruyucu", "uyumlu",
@@ -1153,7 +1224,7 @@ ACCESSORY_TITLE_WORDS = {
     "minderi", "ortusu", "parcasi", "parcalari", "aparati", "yedek",
     "pistonu", "altligi", "mati", "paspasi",
     "poster", "posteri", "folyo", "tablo", "sticker", "cikartma",
-    "dirsek", "pad",
+    "dirsek", "pad", "minder", "boyunluk", "yastik",
 }
 
 
@@ -1300,7 +1371,7 @@ def scrape_forum_rss(keyword: str, source: str):
     if is_forum_feed_wildcard(keyword):
         query = f"site:{forum_host} when:1d"
     else:
-        query = f"site:{forum_host} {keyword} when:7d"
+        query = f"site:{forum_host} {keyword} when:3d"
     rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
     try:
         elapsed = time.monotonic() - _LAST_GOOGLE_NEWS_RSS_TS
@@ -1348,6 +1419,8 @@ def scrape_forum_rss(keyword: str, source: str):
                 except Exception:
                     published_at = None
             title = re.sub(r"\s+-\s+Donanım(?: Arşivi|Haber) Forum$", "", title_element.text).strip()
+            if re.search(r"[|–-]\s*Sayfa\s+\d+\s*$", title, re.IGNORECASE):
+                continue
             description = ""
             if description_element is not None and description_element.text:
                 description = BeautifulSoup(
@@ -2351,6 +2424,7 @@ def build_python_fallback_review(
     elif is_forum_deal:
         raw_snippet = listing_details or description
         raw_snippet = re.sub(r"https?://\S+", "", raw_snippet)
+        raw_snippet = re.sub(r"Donanım\s*(?:Arşivi|Haber)\s*Forum", "", raw_snippet, flags=re.IGNORECASE)
         raw_snippet = re.sub(r"\s+", " ", raw_snippet).strip()
         if title and raw_snippet.casefold().startswith(title.casefold()):
             raw_snippet = raw_snippet[len(title):].strip(" -:|—")
@@ -2359,7 +2433,7 @@ def build_python_fallback_review(
             if len(raw_snippet) > 150:
                 summary_text += "..."
         else:
-            summary_text = f"{source} üzerinde öne çıkan güncel kampanya fırsatı."
+            summary_text = ""
         is_valid = True
     elif max_price is not None and final_price > 0 and final_price < float(max_price):
         budget = float(max_price)
@@ -2785,6 +2859,7 @@ def main():
                             item["title"],
                             price_str,
                             resolved_url,
+                            published_at=item.get("published_at"),
                         )
                         print(f"[{kw}] ✅ YENİ FORUM KONUSU GÖNDERİLDİ: {item['title']} ({price_str}) -> {resolved_url}")
                         send_whatsapp(wa_phone, msg)
@@ -2943,16 +3018,26 @@ def main():
                     # Bu kural için aynı veya daha ucuz bir fırsat zaten gönderildiyse, daha pahalı 2. teklifi ASLA gönderme
                     existing_res = (
                         supabase.table("found_deals")
-                        .select("id, price, product_url")
+                        .select("id, price, product_url, title")
                         .eq("tracker_id", t["id"])
                         .execute()
                     )
                     already_cheaper_or_same = False
+                    norm_item_title = re.sub(
+                        r"\s*[|–-]\s*sayfa\s+\d+\s*$", "", (item.get("title") or "").strip(), flags=re.IGNORECASE
+                    ).casefold()
+                    canon_item_url = normalize_forum_thread_url(item["url"])
                     for row in (existing_res.data or []):
-                        row_url = row.get("product_url")
+                        row_url = row.get("product_url") or ""
                         row_price = row.get("price")
+                        row_title_norm = re.sub(
+                            r"\s*[|–-]\s*sayfa\s+\d+\s*$", "", (row.get("title") or "").strip(), flags=re.IGNORECASE
+                        ).casefold()
                         if is_forum_deal:
-                            if row_url == item["url"]:
+                            if normalize_forum_thread_url(row_url) == canon_item_url:
+                                already_cheaper_or_same = True
+                                break
+                            if norm_item_title and row_title_norm and norm_item_title == row_title_norm:
                                 already_cheaper_or_same = True
                                 break
                         else:
@@ -3035,6 +3120,8 @@ def main():
                             item["source"],
                             short_summary,
                             item["url"],
+                            is_forum_deal=is_forum_deal,
+                            published_at=item.get("published_at"),
                         )
                         send_whatsapp(wa_phone, msg)
 
