@@ -71,6 +71,8 @@ OPENROUTER_MODELS = (
 )
 MISTRAL_MODELS = ("mistral-small-latest", "open-mistral-nemo")
 _LAST_MISTRAL_REQUEST_TS: float = 0.0
+_LAST_GOOGLE_NEWS_RSS_TS: float = 0.0
+_BLOCKED_HTTP_HOSTS: set[str] = set()
 _RESOLVED_URL_CACHE: dict[str, str] = {}
 _UNAVAILABLE_GEMINI_MODELS: set[str] = set()
 _UNAVAILABLE_GROQ_MODELS: set[str] = set()
@@ -252,6 +254,112 @@ IMPORTER_WARRANTY_RE = re.compile(
     r"yurt\s*dışı\s+garantili)",
     re.IGNORECASE,
 )
+
+
+def format_deal_whatsapp_message(
+    kw: str,
+    title: str,
+    price: float,
+    max_price,
+    seller_name: str,
+    reputation_score: int,
+    warranty_short: str,
+    source: str,
+    short_summary: str,
+    url: str,
+) -> str:
+    price_str = f"{price:,.0f} TL" if price > 0 else "Kampanya / Forum Fırsatı"
+    budget_badge = ""
+    if max_price is not None and price > 0 and price < float(max_price):
+        pct = ((float(max_price) - price) / float(max_price)) * 100
+        if pct >= 1:
+            budget_badge = f" _(hedefin %{pct:.0f} altı)_"
+    if reputation_score >= 85:
+        trust_badge = "✅ Çok Güvenilir"
+    elif reputation_score >= 75:
+        trust_badge = "👍 Güvenilir"
+    else:
+        trust_badge = "🛡️ Onaylı"
+    return (
+        f"🔥 *FIRSAT YAKALANDI* · _{kw}_\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📦 *{title}*\n\n"
+        f"💰 *Fiyat:* {price_str}{budget_badge}\n"
+        f"🏪 *Satıcı:* {seller_name} · {trust_badge} ({reputation_score}/100)\n"
+        f"🛡️ *Garanti:* {warranty_short}\n"
+        f"🌐 *Kaynak:* {source}\n\n"
+        f"> {short_summary}\n\n"
+        f"🔗 *Ürüne Git:* {url}"
+    )
+
+
+def format_forum_whatsapp_message(source: str, title: str, price_str: str, url: str) -> str:
+    return (
+        f"⚡ *YENİ FORUM FIRSATI* · _{source}_\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📦 *{title}*\n\n"
+        f"💰 *Fiyat:* {price_str}\n"
+        f"🔗 *Konuya Git:* {url}"
+    )
+
+
+def normalize_forum_thread_url(url: str) -> str:
+    """Forum konu linklerindeki /page-N ve /latest eklerini temizleyip kanonik URL döndürür."""
+    if not url:
+        return url
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if any(host_matches(host, fh) for fh in FORUM_HOSTS.values()):
+            path = parsed.path or ""
+            if re.search(r"/(?:konu|threads)/", path):
+                cleaned_path = re.sub(r"/(?:page-\d+|latest)/?$", "/", path, flags=re.IGNORECASE)
+                return urllib.parse.urlunparse(parsed._replace(path=cleaned_path, fragment=""))
+    except Exception:
+        pass
+    return url
+
+
+def is_non_deal_or_expired_forum_item(item: dict) -> bool:
+    """Süresi dolmuş veya fırsat dışı (Yardım/Soru/Öneri) forum konularını eler."""
+    source = (item.get("source") or "").strip()
+    if source not in FORUM_HOSTS:
+        return False
+    title_raw = (item.get("title") or "").strip()
+    if not title_raw:
+        return True
+    if title_raw.startswith("❌"):
+        return True
+    title_norm = _normalize_tr_ascii(title_raw)
+    expired_phrases = (
+        "indirim bitti",
+        "firsat bitti",
+        "kampanya bitti",
+        "stok bitti",
+        "tukendi",
+        "sona erdi",
+    )
+    if any(p in title_norm for p in expired_phrases):
+        return True
+    non_deal_prefixes = (
+        "yardim -",
+        "soru -",
+        "oneri -",
+        "tavsiye -",
+        "cozuldu -",
+        "inceleme -",
+        "tartisma -",
+        "haber -",
+        "rehber -",
+        "anket -",
+    )
+    if any(title_norm.startswith(p) for p in non_deal_prefixes):
+        return True
+    non_deal_phrases = (
+        "gumruk problemi",
+        "parca getirtmek",
+    )
+    return any(p in title_norm for p in non_deal_phrases)
 
 
 def host_matches(host: str, domain: str) -> bool:
@@ -535,12 +643,13 @@ def resolve_forum_url(url: str, forum_host: str, page=None, title: str = "") -> 
                     and not _is_google_host(cand_host)
                     and host_matches(cand_host, forum_host)
                 ):
+                    cand_url = normalize_forum_thread_url(cand_url)
                     _RESOLVED_URL_CACHE[url] = cand_url
                     return cand_url
         except Exception as e:
             print(f"Forum bağlantısı DDG ile bulunamadı ({title[:60]}): {e}")
 
-    return url
+    return normalize_forum_thread_url(url)
 
 
 OFFICIAL_WARRANTY_HINTS = (
@@ -804,8 +913,12 @@ def expand_candidate_offers(item: dict, max_price=None, page=None) -> list[dict]
             page=page,
             title=item.get("title", ""),
         )
+    item["url"] = normalize_forum_thread_url(item["url"])
 
     host = urllib.parse.urlparse(item["url"]).hostname or ""
+    if forum_host and host_matches(host, forum_host) and forum_host in _BLOCKED_HTTP_HOSTS:
+        item["listing_details"] = item.get("description", "")
+        return [item]
     if not any(host_matches(host, domain) for domain in DETAIL_HOSTS):
         item["listing_details"] = item.get("description", "")
         return [item]
@@ -833,7 +946,13 @@ def expand_candidate_offers(item: dict, max_price=None, page=None) -> list[dict]
         for element in soup(["script", "style", "noscript", "svg", "nav", "footer"]):
             element.decompose()
     except Exception as e:
-        print(f"İlan açıklaması HTTP ile alınamadı ({item.get('url')}): {e}")
+        err_text = str(e)
+        if forum_host and "403" in err_text:
+            if forum_host not in _BLOCKED_HTTP_HOSTS:
+                _BLOCKED_HTTP_HOSTS.add(forum_host)
+                print(f"{forum_host} HTTP 403 engeli tespit edildi; kalan konularda RSS özeti kullanılacak.")
+        else:
+            print(f"İlan açıklaması HTTP ile alınamadı ({item.get('url')}): {e}")
 
     if host_matches(final_host, "akakce.com"):
         ld_offers = parse_akakce_ldjson_offers(raw_html)
@@ -1020,6 +1139,11 @@ ACCESSORY_TITLE_PHRASES = (
     "icin yastik",
     "icin kolcak",
     "icin yedek",
+    "duvar posteri",
+    "dekoratif duvar",
+    "kol dirsek",
+    "dirsek destegi",
+    "kol destegi",
 )
 ACCESSORY_TITLE_WORDS = {
     "kilif", "kilifi", "silikon", "kapak", "koruyucu", "uyumlu",
@@ -1028,6 +1152,8 @@ ACCESSORY_TITLE_WORDS = {
     "amortisoru", "mekanizmasi", "kolcagi", "kolcaklari", "yastigi",
     "minderi", "ortusu", "parcasi", "parcalari", "aparati", "yedek",
     "pistonu", "altligi", "mati", "paspasi",
+    "poster", "posteri", "folyo", "tablo", "sticker", "cikartma",
+    "dirsek", "pad",
 }
 
 
@@ -1092,6 +1218,8 @@ def extract_da_price(text: str) -> float:
 
 def scrape_forum_search(keyword: str, source: str):
     forum_host = FORUM_HOSTS[source]
+    if forum_host in _BLOCKED_HTTP_HOSTS:
+        return []
     search_url = f"https://{forum_host}/search/?q={urllib.parse.quote(keyword)}&o=date"
     results = []
     try:
@@ -1136,7 +1264,12 @@ def scrape_forum_search(keyword: str, source: str):
             if len(results) >= 20:
                 break
     except Exception as e:
-        print(f"{source} forum araması hatası ({keyword}): {e}")
+        if "403" in str(e):
+            if forum_host not in _BLOCKED_HTTP_HOSTS:
+                _BLOCKED_HTTP_HOSTS.add(forum_host)
+                print(f"{source} forum araması HTTP 403 engeli tespit edildi; RSS akışıyla devam ediliyor.")
+        else:
+            print(f"{source} forum araması hatası ({keyword}): {e}")
     return results
 
 
@@ -1161,6 +1294,7 @@ def is_forum_feed_wildcard(keyword: str) -> bool:
 
 
 def scrape_forum_rss(keyword: str, source: str):
+    global _LAST_GOOGLE_NEWS_RSS_TS
     forum_host = FORUM_HOSTS[source]
     results = []
     if is_forum_feed_wildcard(keyword):
@@ -1169,12 +1303,27 @@ def scrape_forum_rss(keyword: str, source: str):
         query = f"site:{forum_host} {keyword} when:7d"
     rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=tr&gl=TR&ceid=TR:tr"
     try:
+        elapsed = time.monotonic() - _LAST_GOOGLE_NEWS_RSS_TS
+        if _LAST_GOOGLE_NEWS_RSS_TS > 0 and elapsed < 1.5:
+            time.sleep(1.5 - elapsed)
+        _LAST_GOOGLE_NEWS_RSS_TS = time.monotonic()
         response = cffi_requests.get(
             rss_url,
             impersonate="chrome124",
             headers=DEFAULT_HEADERS,
             timeout=15,
         )
+        if getattr(response, "status_code", 200) == 429:
+            time.sleep(3.5)
+            _LAST_GOOGLE_NEWS_RSS_TS = time.monotonic()
+            response = requests.get(
+                rss_url,
+                headers={
+                    **DEFAULT_HEADERS,
+                    "User-Agent": random.choice(USER_AGENTS),
+                },
+                timeout=15,
+            )
         response.raise_for_status()
         root = ET.fromstring(response.text)
         for entry in root.findall(".//item")[:25]:
@@ -1788,10 +1937,13 @@ def request_openai_compat_review(
             detail = response.text
         detail = sanitize_error_text(detail)
         print(f"{provider_name} {model} isteği başarısız: HTTP {response.status_code} — {detail}")
-        if response.status_code in (401, 403, 404):
+        if response.status_code in (401, 402, 403, 404):
             _UNAVAILABLE_PROVIDER_MODELS.add(cache_key)
             all_rate_limited = False
-        elif response.status_code != 429:
+        elif response.status_code == 429:
+            if any(k in detail.lower() for k in ("per day", "rpd", "tpd")):
+                _UNAVAILABLE_PROVIDER_MODELS.add(cache_key)
+        else:
             all_rate_limited = False
         last_error = requests.HTTPError(
             f"HTTP {response.status_code} ({provider_name}/{model}): {detail}",
@@ -2038,9 +2190,12 @@ def request_groq_review(prompt: str) -> tuple[dict, list[dict]]:
             _UNAVAILABLE_GROQ_MODELS.add(model)
             all_rate_limited = False
         elif response.status_code == 429:
-            wait_sec = parse_groq_retry_seconds(response, error_detail)
-            if wait_sec is not None:
-                rate_limited_waits.append((wait_sec, model, use_browser_search))
+            if any(k in error_detail.lower() for k in ("per day", "rpd", "tpd")):
+                _UNAVAILABLE_GROQ_MODELS.add(model)
+            else:
+                wait_sec = parse_groq_retry_seconds(response, error_detail)
+                if wait_sec is not None:
+                    rate_limited_waits.append((wait_sec, model, use_browser_search))
         else:
             all_rate_limited = False
         if response.status_code in (401, 403):
@@ -2178,7 +2333,10 @@ def build_python_fallback_review(
     if not research_sources and url:
         research_sources = [{"title": f"{seller} — {source or 'İlan'}", "url": url}]
 
-    if warranty_type == "importer":
+    if is_non_deal_or_expired_forum_item(item):
+        summary_text = "Süresi dolmuş veya fırsat dışı forum konusu."
+        is_valid = False
+    elif warranty_type == "importer":
         summary_text = "İthalatçı / paralel ithalat garantili ilan tespit edildi."
         is_valid = False
     elif over_budget:
@@ -2561,7 +2719,7 @@ def main():
                         title = item.get("title", "")
                         if not url or not title or url in seen_forum_urls:
                             continue
-                        if "indirim bitti" in title.casefold():
+                        if is_non_deal_or_expired_forum_item(item):
                             continue
                         pub_iso = item.get("published_at")
                         if tracker_created_at and pub_iso:
@@ -2622,11 +2780,11 @@ def main():
                             "source": item["source"],
                             "ai_reason": "Yeni forum konusu / fırsat bildirimi",
                         })
-                        msg = (
-                            f"📢 *YENİ FORUM FIRSATI* — {item['source']}\n\n"
-                            f"📦 *{item['title']}*\n"
-                            f"💰 *{price_str}*\n\n"
-                            f"👉 {resolved_url}"
+                        msg = format_forum_whatsapp_message(
+                            item["source"],
+                            item["title"],
+                            price_str,
+                            resolved_url,
                         )
                         print(f"[{kw}] ✅ YENİ FORUM KONUSU GÖNDERİLDİ: {item['title']} ({price_str}) -> {resolved_url}")
                         send_whatsapp(wa_phone, msg)
@@ -2642,7 +2800,9 @@ def main():
 
                 candidates = [
                     item for item in candidates
-                    if matches_tracker_keyword(kw, item) and not is_likely_accessory(kw, item)
+                    if matches_tracker_keyword(kw, item)
+                    and not is_likely_accessory(kw, item)
+                    and not is_non_deal_or_expired_forum_item(item)
                 ]
                 print(
                     f"[{kw}] Ürün eşleşmesi: {len(candidates)}/{raw_candidate_count} aday"
@@ -2864,14 +3024,17 @@ def main():
                             f"karşılaştırılan={len(verified_deals)})"
                         )
 
-                        price_str = f"{final_price:,.0f} TL" if final_price > 0 else "Kampanya / Forum Fırsatı"
-                        msg = (
-                            f"🔥 *EN İYİ FIRSAT* — {kw}\n\n"
-                            f"📦 *{item['title']}*\n"
-                            f"💰 *{price_str}* | 🛡️ *{seller_name}* ({reputation_score}/100)\n"
-                            f"🧾 {warranty_short} | 🏪 {item['source']}\n"
-                            f"💬 {short_summary}\n\n"
-                            f"👉 {item['url']}"
+                        msg = format_deal_whatsapp_message(
+                            kw,
+                            item["title"],
+                            final_price,
+                            max_price,
+                            seller_name,
+                            reputation_score,
+                            warranty_short,
+                            item["source"],
+                            short_summary,
+                            item["url"],
                         )
                         send_whatsapp(wa_phone, msg)
 
