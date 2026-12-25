@@ -258,6 +258,30 @@ def host_matches(host: str, domain: str) -> bool:
     return host == domain or host.endswith(f".{domain}")
 
 
+_GOOGLE_INTERSTITIAL_DOMAINS = (
+    "google.com",
+    "news.google.com",
+    "consent.google.com",
+    "googleusercontent.com",
+    "gstatic.com",
+)
+
+
+def _is_google_host(host: str) -> bool:
+    host = (host or "").strip().lower()
+    if not host:
+        return False
+    return any(host_matches(host, d) for d in _GOOGLE_INTERSTITIAL_DOMAINS)
+
+
+def _seed_google_consent_cookies(session) -> None:
+    try:
+        session.cookies.set("CONSENT", "YES+cb.20240101-00-p0.tr+FX+111", domain=".google.com")
+        session.cookies.set("SOCS", "CAISHAgBEhJnd3NfMjAyNDAxMDEtMF9SQzIaAnRyIAEaBgiAo_CmBg", domain=".google.com")
+    except Exception:
+        pass
+
+
 def decode_google_news_url(url: str) -> str:
     """Google News RSS bağlantılarını gerçek hedef URL'ye çözümler."""
     if not url:
@@ -266,7 +290,10 @@ def decode_google_news_url(url: str) -> str:
     if not host_matches(host, "news.google.com"):
         return url
     if url in _RESOLVED_URL_CACHE:
-        return _RESOLVED_URL_CACHE[url]
+        cached = _RESOLVED_URL_CACHE[url]
+        cached_host = urllib.parse.urlparse(cached).hostname or ""
+        if cached_host and not _is_google_host(cached_host):
+            return cached
 
     part = ""
     for marker in ("/articles/", "/read/"):
@@ -281,44 +308,85 @@ def decode_google_news_url(url: str) -> str:
             decoded_bytes = base64.urlsafe_b64decode(padded)
             decoded_str = decoded_bytes.decode("latin-1", errors="ignore")
             if "AU_yqL" not in decoded_str:
-                match = re.search(r"https://[^\s\x00-\x1f\x7f-\x9f\"'<>]+", decoded_str)
+                match = re.search(r"https?://[^\s\x00-\x1f\x7f-\x9f\"'<>]+", decoded_str)
                 if match:
                     candidate = match.group(0)
                     cand_host = urllib.parse.urlparse(candidate).hostname or ""
-                    if cand_host and not host_matches(cand_host, "news.google.com"):
+                    if cand_host and not _is_google_host(cand_host):
                         _RESOLVED_URL_CACHE[url] = candidate
                         return candidate
         except Exception:
             pass
 
-    # Yeni Google News token'ları için DotsSplashUi batchexecute çözümlemesi
-    try:
-        try:
-            response = cffi_requests.get(
-                url,
-                impersonate="chrome124",
-                headers=DEFAULT_HEADERS,
-                timeout=15,
-            )
-        except Exception:
-            response = requests.get(
-                url,
-                headers={"User-Agent": random.choice(USER_AGENTS), "Accept-Language": "tr-TR,tr;q=0.9"},
-                timeout=15,
-                allow_redirects=True,
-            )
-        final_url = str(response.url)
-        final_host = urllib.parse.urlparse(final_url).hostname or ""
-        if final_host and not host_matches(final_host, "news.google.com"):
-            _RESOLVED_URL_CACHE[url] = final_url
-            return final_url
+    # Yeni Google News token'ları için tek oturum + çerez + DotsSplashUi batchexecute çözümlemesi
+    candidate_urls = [url]
+    if part:
+        candidate_urls.extend([
+            f"https://news.google.com/rss/articles/{part}?hl=tr&gl=TR&ceid=TR:tr",
+            f"https://news.google.com/articles/{part}?hl=tr&gl=TR&ceid=TR:tr",
+        ])
 
-        soup = BeautifulSoup(response.text, "html.parser")
-        cwiz = soup.select_one("c-wiz > div[data-n-a-sg]") or soup.select_one("[data-n-a-sg]")
-        if cwiz and part:
-            sg = cwiz.get("data-n-a-sg")
-            ts = cwiz.get("data-n-a-ts")
-            if sg and ts:
+    ua = random.choice(USER_AGENTS)
+    get_headers = {
+        **DEFAULT_HEADERS,
+        "User-Agent": ua,
+        "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+    }
+    session_factories = []
+    if cffi_requests is not None:
+        session_factories.append(("cffi", lambda: cffi_requests.Session(impersonate="chrome124")))
+    session_factories.append(("requests", lambda: requests.Session()))
+
+    last_diag = ""
+    for factory_name, factory in session_factories:
+        try:
+            session = factory()
+        except Exception:
+            continue
+        _seed_google_consent_cookies(session)
+        try:
+            sg = None
+            ts = None
+            for fetch_url in candidate_urls:
+                try:
+                    response = session.get(
+                        fetch_url,
+                        headers=get_headers,
+                        timeout=15,
+                        allow_redirects=True,
+                    )
+                except Exception as req_err:
+                    last_diag = f"{factory_name} GET hatası: {req_err}"
+                    continue
+
+                final_url = str(response.url)
+                final_host = urllib.parse.urlparse(final_url).hostname or ""
+                if final_host and not _is_google_host(final_host):
+                    _RESOLVED_URL_CACHE[url] = final_url
+                    return final_url
+
+                html_text = response.text or ""
+                soup = BeautifulSoup(html_text, "html.parser")
+                cwiz = soup.select_one("c-wiz > div[data-n-a-sg]") or soup.select_one("[data-n-a-sg]")
+                if cwiz:
+                    sg = cwiz.get("data-n-a-sg")
+                    ts = cwiz.get("data-n-a-ts")
+                if not sg:
+                    m_sg = re.search(r'data-n-a-sg=["\']([^"\']+)["\']', html_text)
+                    sg = m_sg.group(1) if m_sg else None
+                if not ts:
+                    m_ts = re.search(r'data-n-a-ts=["\']([^"\']+)["\']', html_text)
+                    ts = m_ts.group(1) if m_ts else None
+
+                if sg and ts and part:
+                    break
+                last_diag = (
+                    f"{factory_name} final_host={final_host or '?'}, "
+                    f"status={getattr(response, 'status_code', '?')}, "
+                    f"sg={bool(sg)}, ts={bool(ts)}"
+                )
+
+            if sg and ts and part:
                 inner = json.dumps([
                     "garturlreq",
                     [
@@ -340,67 +408,138 @@ def decode_google_news_url(url: str) -> str:
                     sg,
                 ])
                 payload = [[["Fbv4je", inner, None, "generic"]]]
-                batch_res = requests.post(
+                batch_res = session.post(
                     "https://news.google.com/_/DotsSplashUi/data/batchexecute",
                     headers={
                         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-                        "User-Agent": random.choice(USER_AGENTS),
+                        "User-Agent": ua,
+                        "Origin": "https://news.google.com",
+                        "Referer": "https://news.google.com/",
                     },
                     data={"f.req": json.dumps(payload)},
                     timeout=15,
                 )
-                for line in batch_res.text.splitlines():
+                found_garturlres = False
+                for line in (batch_res.text or "").splitlines():
                     if "garturlres" in line:
+                        found_garturlres = True
                         outer = json.loads(line)
                         inner_data = json.loads(outer[0][2])
                         decoded_url = inner_data[1]
                         if (
                             isinstance(decoded_url, str)
                             and decoded_url.startswith(("http://", "https://"))
-                            and not host_matches(
-                                urllib.parse.urlparse(decoded_url).hostname or "",
-                                "news.google.com",
-                            )
+                            and not _is_google_host(urllib.parse.urlparse(decoded_url).hostname or "")
                         ):
                             _RESOLVED_URL_CACHE[url] = decoded_url
                             return decoded_url
-    except Exception as e:
-        print(f"Google News bağlantısı çözümlenemedi ({url}): {e}")
+                last_diag = (
+                    f"{factory_name} batchexecute status={getattr(batch_res, 'status_code', '?')}, "
+                    f"garturlres={found_garturlres}"
+                )
+        except Exception as e:
+            last_diag = f"{factory_name} hata: {e}"
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    print(f"Google News bağlantısı çözümlenemedi ({url[:100]}): {last_diag or 'bilinmeyen sebep'}")
     return url
 
 
-def resolve_forum_url(url: str, forum_host: str) -> str:
+def resolve_forum_url(url: str, forum_host: str, page=None, title: str = "") -> str:
     """Google News RSS links redirect through Google; resolve them to the forum thread."""
     decoded = decode_google_news_url(url)
     decoded_host = urllib.parse.urlparse(decoded).hostname or ""
-    if decoded != url and decoded_host and not host_matches(decoded_host, "news.google.com"):
+    if decoded != url and decoded_host and not _is_google_host(decoded_host):
         return decoded
-    try:
-        response = cffi_requests.get(
-            url,
-            impersonate="chrome124",
-            headers=DEFAULT_HEADERS,
-            timeout=15,
-        )
-        final_url = str(response.url)
-        if host_matches(urllib.parse.urlparse(final_url).hostname or "", forum_host):
-            return final_url
 
-        soup = BeautifulSoup(response.text, "html.parser")
-        for link in soup.select("a[href], link[rel='canonical'], meta[property='og:url']"):
-            candidate = (
-                link.get("href")
-                or link.get("content")
-                or ""
-            )
-            candidate = urllib.parse.urljoin(final_url, candidate)
-            if host_matches(
-                urllib.parse.urlparse(candidate).hostname or "",
-                forum_host,
-            ):
-                return candidate
-    except Exception as e:
-        print(f"Forum bağlantısı çözümlenemedi ({url}): {e}")
+    if forum_host:
+        try:
+            session = cffi_requests.Session(impersonate="chrome124")
+            _seed_google_consent_cookies(session)
+            try:
+                response = session.get(
+                    url,
+                    headers=DEFAULT_HEADERS,
+                    timeout=15,
+                    allow_redirects=True,
+                )
+                final_url = str(response.url)
+                final_host = urllib.parse.urlparse(final_url).hostname or ""
+                if not _is_google_host(final_host) and host_matches(final_host, forum_host):
+                    _RESOLVED_URL_CACHE[url] = final_url
+                    return final_url
+
+                soup = BeautifulSoup(response.text, "html.parser")
+                for link in soup.select("a[href], link[rel='canonical'], meta[property='og:url']"):
+                    candidate = (
+                        link.get("href")
+                        or link.get("content")
+                        or ""
+                    )
+                    candidate = urllib.parse.urljoin(final_url, candidate)
+                    cand_host = urllib.parse.urlparse(candidate).hostname or ""
+                    if not _is_google_host(cand_host) and host_matches(cand_host, forum_host):
+                        _RESOLVED_URL_CACHE[url] = candidate
+                        return candidate
+            finally:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"Forum bağlantısı HTTP ile çözümlenemedi ({url[:100]}): {e}")
+
+    # Playwright yedeği (consent geçişi + JS redirect takibi)
+    if page is not None and _is_google_host(urllib.parse.urlparse(url).hostname or ""):
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            if host_matches(urllib.parse.urlparse(page.url).hostname or "", "consent.google.com"):
+                btn = page.locator(
+                    "button[aria-label*='Accept'], button[aria-label*='Kabul'], "
+                    "form[action*='consent'] button"
+                ).first
+                try:
+                    if btn.is_visible(timeout=2000):
+                        btn.click()
+                except Exception:
+                    pass
+            try:
+                page.wait_for_url(
+                    lambda u: not _is_google_host(urllib.parse.urlparse(u).hostname or ""),
+                    timeout=8000,
+                )
+            except Exception:
+                pass
+            pw_url = str(page.url or "")
+            pw_host = urllib.parse.urlparse(pw_url).hostname or ""
+            if pw_url.startswith(("http://", "https://")) and pw_host and not _is_google_host(pw_host):
+                _RESOLVED_URL_CACHE[url] = pw_url
+                return pw_url
+        except Exception as e:
+            print(f"Forum bağlantısı Playwright ile çözümlenemedi ({url[:100]}): {e}")
+
+    # Son çare: DuckDuckGo başlık araması ile doğrudan forum konusunu bul
+    if forum_host and title and _is_google_host(urllib.parse.urlparse(url).hostname or ""):
+        try:
+            clean_title = title.strip()[:80]
+            ddg_results = search_web_ddg(f'site:{forum_host} "{clean_title}"', max_results=3)
+            for res in ddg_results:
+                cand_url = res.get("url") or ""
+                cand_host = urllib.parse.urlparse(cand_url).hostname or ""
+                if (
+                    cand_url.startswith(("http://", "https://"))
+                    and not _is_google_host(cand_host)
+                    and host_matches(cand_host, forum_host)
+                ):
+                    _RESOLVED_URL_CACHE[url] = cand_url
+                    return cand_url
+        except Exception as e:
+            print(f"Forum bağlantısı DDG ile bulunamadı ({title[:60]}): {e}")
+
     return url
 
 
@@ -659,7 +798,12 @@ def expand_candidate_offers(item: dict, max_price=None, page=None) -> list[dict]
     forum_host = FORUM_HOSTS.get(source)
     listing_host = urllib.parse.urlparse(item["url"]).hostname or ""
     if forum_host and host_matches(listing_host, "news.google.com"):
-        item["url"] = resolve_forum_url(item["url"], forum_host)
+        item["url"] = resolve_forum_url(
+            item["url"],
+            forum_host,
+            page=page,
+            title=item.get("title", ""),
+        )
 
     host = urllib.parse.urlparse(item["url"]).hostname or ""
     if not any(host_matches(host, domain) for domain in DETAIL_HOSTS):
@@ -1935,6 +2079,166 @@ def request_groq_review(prompt: str) -> tuple[dict, list[dict]]:
     raise RuntimeError("Groq destekli bir modelle yanıt veremedi")
 
 
+_RETAIL_HOST_DISPLAY_NAMES = (
+    ("amazon.com.tr", "Amazon Türkiye"),
+    ("hepsiburada.com", "Hepsiburada"),
+    ("trendyol.com", "Trendyol"),
+    ("n11.com", "n11"),
+    ("vatanbilgisayar.com", "Vatan Bilgisayar"),
+    ("mediamarkt.com.tr", "MediaMarkt"),
+    ("teknosa.com", "Teknosa"),
+    ("pazarama.com", "Pazarama"),
+    ("idefix.com", "idefix"),
+    ("incehesap.com", "İncehesap"),
+    ("itopya.com", "İtopya"),
+    ("gaming.gen.tr", "Gaming.Gen.TR"),
+    ("sinerji.gen.tr", "Sinerji"),
+    ("migros.com.tr", "Migros"),
+    ("a101.com.tr", "A101"),
+    ("akakce.com", "Akakçe"),
+)
+
+
+def _normalize_tr_ascii(text: str) -> str:
+    trans = str.maketrans({
+        "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u",
+        "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u",
+    })
+    lowered = (text or "").translate(trans).casefold()
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", lowered) if not unicodedata.combining(ch)
+    )
+
+
+def build_python_fallback_review(
+    keyword: str,
+    max_price,
+    item: dict,
+    web_sources: list[dict] | None = None,
+) -> dict:
+    """AI kotası dolduğunda aynı çıktı şemasıyla doğal Türkçe özet üretir."""
+    source = (item.get("source") or "").strip()
+    is_forum_deal = source in FORUM_HOSTS
+    title = (item.get("title") or "").strip()
+    description = (item.get("description") or "").strip()
+    listing_details = (item.get("listing_details") or "").strip()
+    url = (item.get("url") or "").strip()
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+
+    combined_text = f"{title} {description} {listing_details}"
+    combined_norm = _normalize_tr_ascii(combined_text)
+
+    if has_importer_warranty(combined_text):
+        warranty_type = "importer"
+        warranty_summary = "İthalatçı veya paralel ithalat garantili ilan bilgisi tespit edildi."
+    elif any(hint in combined_norm for hint in OFFICIAL_WARRANTY_HINTS):
+        warranty_type = "official_distributor"
+        warranty_summary = "Türkiye distribütör / resmi garantili ilan bilgisi tespit edildi."
+    else:
+        warranty_type = "unknown"
+        warranty_summary = "Garanti türü ilan metninde açıkça belirtilmemiş."
+
+    seller = (item.get("seller") or "").strip()
+    if not seller:
+        for domain, display_name in _RETAIL_HOST_DISPLAY_NAMES:
+            if host_matches(host, domain):
+                seller = display_name
+                break
+    if not seller:
+        seller = source or "Mağaza"
+
+    if _is_direct_trusted_store(seller):
+        reputation_score = 88
+        is_trusted_seller = True
+        reputation_summary = f"{seller} bilinen ve güvenilir mağaza/pazaryeri olarak değerlendirildi."
+    elif is_forum_deal:
+        reputation_score = 80
+        is_trusted_seller = True
+        reputation_summary = f"{source} topluluğunda paylaşılan güncel fırsat konusu."
+    elif any(host_matches(host, domain) for domain in DETAIL_HOSTS):
+        reputation_score = 76
+        is_trusted_seller = True
+        reputation_summary = (
+            f"{seller} satıcısı {source or 'pazaryeri'} üzerinden listelenen satıcı olarak değerlendirildi."
+        )
+    else:
+        reputation_score = 55
+        is_trusted_seller = False
+        reputation_summary = f"{seller} satıcısı hakkında yeterli doğrulama verisi bulunamadı."
+
+    final_price = float(item.get("price") or 0)
+    price_ok = final_price >= 0 if is_forum_deal else final_price > 0
+    over_budget = (
+        max_price is not None
+        and final_price > 0
+        and final_price > float(max_price)
+    )
+
+    research_sources = [s for s in (web_sources or []) if isinstance(s, dict) and s.get("url")]
+    if not research_sources and url:
+        research_sources = [{"title": f"{seller} — {source or 'İlan'}", "url": url}]
+
+    if warranty_type == "importer":
+        summary_text = "İthalatçı / paralel ithalat garantili ilan tespit edildi."
+        is_valid = False
+    elif over_budget:
+        summary_text = f"Maksimum bütçe sınırının üzerinde ({final_price:,.0f} TL)."
+        is_valid = False
+    elif not price_ok:
+        summary_text = "İlanda geçerli fiyat bilgisi bulunamadı."
+        is_valid = False
+    elif not is_trusted_seller:
+        summary_text = f"{seller} satıcısı güvenilirlik eşiğini karşılamadı."
+        is_valid = False
+    elif is_forum_deal:
+        raw_snippet = listing_details or description
+        raw_snippet = re.sub(r"https?://\S+", "", raw_snippet)
+        raw_snippet = re.sub(r"\s+", " ", raw_snippet).strip()
+        if title and raw_snippet.casefold().startswith(title.casefold()):
+            raw_snippet = raw_snippet[len(title):].strip(" -:|—")
+        if len(raw_snippet) >= 25:
+            summary_text = raw_snippet[:150].rstrip(" ,.;:")
+            if len(raw_snippet) > 150:
+                summary_text += "..."
+        else:
+            summary_text = f"{source} üzerinde öne çıkan güncel kampanya fırsatı."
+        is_valid = True
+    elif max_price is not None and final_price > 0 and final_price < float(max_price):
+        budget = float(max_price)
+        diff = budget - final_price
+        pct = (diff / budget) * 100
+        if pct >= 1:
+            summary_text = (
+                f"Hedef bütçenin %{pct:.0f} altında ({diff:,.0f} TL avantaj); "
+                f"{seller} satıcısında güncel stokta."
+            )
+        else:
+            summary_text = (
+                f"Hedef bütçe dahilinde ({final_price:,.0f} TL); "
+                f"{seller} üzerinden öne çıkan teklif."
+            )
+        is_valid = True
+    else:
+        warranty_prefix = "Resmi TR garantili; " if warranty_type == "official_distributor" else ""
+        summary_text = f"{warranty_prefix}{seller} üzerinden {final_price:,.0f} TL fiyatla öne çıkan güncel teklif."
+        is_valid = True
+
+    return {
+        "is_valid": is_valid,
+        "seller": seller,
+        "is_trusted_seller": is_trusted_seller,
+        "reputation_score": reputation_score,
+        "reputation_summary": reputation_summary,
+        "research_sources": research_sources,
+        "warranty_type": warranty_type,
+        "warranty_summary": warranty_summary,
+        "product_condition": "new",
+        "price": final_price,
+        "discount_outlook": summary_text,
+        "reason": summary_text,
+    }
+
+
 def verify_with_gemini(keyword: str, max_price, item: dict) -> dict:
     gemini_prompt = build_review_prompt(keyword, max_price, item, max_details_chars=6000)
     gemini_error = None
@@ -2211,7 +2515,8 @@ def main():
         total_ai_successes = 0
 
         try:
-            rate_limited = False
+            ai_exhausted = False
+            python_fallback_count = 0
             for t in due_trackers:
                 kw = t["keyword"]
                 max_price = t.get("max_price")
@@ -2297,6 +2602,8 @@ def main():
                         resolved_url = resolve_forum_url(
                             item["url"],
                             FORUM_HOSTS.get(item.get("source", ""), ""),
+                            page=page,
+                            title=item.get("title", ""),
                         )
                         if resolved_url in existing_urls:
                             continue
@@ -2376,14 +2683,9 @@ def main():
                 verified_deals = []
                 checked_sellers = set()
                 ai_checks = 0
-                skipped_all_due_to_rate_limit = False
 
                 for item in expanded_offers:
                     if ai_checks >= MAX_AI_CHECKS_PER_TRACKER:
-                        break
-                    if rate_limited:
-                        if ai_checks == 0:
-                            skipped_all_due_to_rate_limit = True
                         break
 
                     seller_key = (item.get("seller") or "").casefold()
@@ -2393,18 +2695,21 @@ def main():
                     ai_checks += 1
                     if seller_key:
                         checked_sellers.add(seller_key)
-                    try:
-                        ai_check = verify_with_gemini(kw, max_price, item)
-                        total_ai_successes += 1
-                    except AIRateLimitError as rate_err:
-                        print(
-                            f"[{kw}] AI TPM/kota limiti geçici olarak doldu ({sanitize_error_text(rate_err)}); "
-                            "kalan adaylar sonraki taramaya bırakılıyor."
-                        )
-                        rate_limited = True
-                        if ai_checks == 1:
-                            skipped_all_due_to_rate_limit = True
-                        break
+                    if ai_exhausted:
+                        ai_check = build_python_fallback_review(kw, max_price, item)
+                        python_fallback_count += 1
+                    else:
+                        try:
+                            ai_check = verify_with_gemini(kw, max_price, item)
+                            total_ai_successes += 1
+                        except (AIRateLimitError, RuntimeError) as ai_err:
+                            print(
+                                f"[{kw}] AI kotası/sağlayıcıları tükendi ({sanitize_error_text(ai_err)}); "
+                                "Python özetleyici ile devam ediliyor."
+                            )
+                            ai_exhausted = True
+                            ai_check = build_python_fallback_review(kw, max_price, item)
+                            python_fallback_count += 1
 
                     is_forum_deal = item.get("source") in FORUM_HOSTS
                     final_price = ai_check.get("price", item.get("price", 0))
@@ -2570,10 +2875,6 @@ def main():
                         )
                         send_whatsapp(wa_phone, msg)
 
-                if skipped_all_due_to_rate_limit:
-                    print(f"[{kw}] Kota nedeniyle taranamadığı için last_run_at güncellenmedi.")
-                    continue
-
                 try:
                     update_payload = {"last_run_at": now.isoformat()}
                     if (t.get("interval_minutes") or 0) < MIN_CHECK_INTERVAL_MINUTES:
@@ -2582,9 +2883,10 @@ def main():
                 except Exception as e:
                     print(f"last_run_at güncellenemedi ({t['id']}): {e}")
 
-            if rate_limited and total_ai_successes == 0:
-                raise RuntimeError(
-                    "Gemini ve Groq kotaları geçici olarak dolu; hiçbir aday doğrulanamadı."
+            if ai_exhausted:
+                print(
+                    f"Tarama tamamlandı (AI kotası dolduğu için {python_fallback_count} "
+                    "aday Python özetleyici ile işlendi)."
                 )
         finally:
             try:
